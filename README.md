@@ -17,6 +17,25 @@
 
 Bobby is a 24/7 autonomous Discord server assistant designed for low resource consumption (<100MB RAM) on Discloud and VPS environments. It supports both `!` and `?` prefixes as well as direct conversational `@Bobby` mentions and dedicated auto-response channels.
 
+## Demo
+
+Simulated `#general` chat — three members ping `@Bobby`, Bobby answers in character with the Mei Mei / Tole Tole emojis. Recorded offline, zero tokens:
+
+![Bobby chatting in #general with Mei Mei emojis](docs/assets/demo.gif)
+
+### Owner controls
+
+No dashboard needed — Bobby's admin side lives in Discord. `!config`, `!remember`, `!slowmode`, `!mode`, all from `#bot-admin`:
+
+![Bobby owner commands in #bot-admin](docs/assets/admin-demo.gif)
+
+Prefer the terminal? The same commands run against in-memory fixtures. No Discord connection, no tokens:
+
+```bash
+npm install
+npm run demo
+```
+
 ---
 
 ## Mascot & Custom Emojis
@@ -116,7 +135,7 @@ OPENAI_BASE_URL=https://openrouter.ai/api/v1
 ```bash
 npm test
 ```
-All 20 test suites should pass cleanly.
+All 23 test suites should pass cleanly.
 
 ### 4. Start the Bot
 ```bash
@@ -149,4 +168,4 @@ Upload `bobby-bot.zip` directly to Discloud via dashboard or CLI.
 
 ## License
 
-MIT
+[MIT](LICENSE)
