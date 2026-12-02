@@ -19,11 +19,17 @@ Bobby is a 24/7 autonomous Discord server assistant designed for low resource co
 
 ## Demo
 
-Prefix commands, permission-gated AI tools, automod immunity, and warning storage running against in-memory fixtures. No Discord connection, no tokens.
+Simulated `#general` chat — three members ping `@Bobby`, Bobby answers in character with the Mei Mei / Tole Tole emojis. Recorded offline, zero tokens:
 
-![Bobby Bot fixture demo](docs/assets/demo.gif)
+![Bobby chatting in #general with Mei Mei emojis](docs/assets/demo.gif)
 
-Try it yourself with no credentials:
+### Owner controls
+
+No dashboard needed — Bobby's admin side lives in Discord. `!config`, `!remember`, `!slowmode`, `!mode`, all from `#bot-admin`:
+
+![Bobby owner commands in #bot-admin](docs/assets/admin-demo.gif)
+
+Prefer the terminal? The same commands run against in-memory fixtures. No Discord connection, no tokens:
 
 ```bash
 npm install
