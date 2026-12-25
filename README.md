@@ -135,7 +135,7 @@ OPENAI_BASE_URL=https://openrouter.ai/api/v1
 ```bash
 npm test
 ```
-All 23 test suites should pass cleanly.
+All 32 test suites should pass cleanly.
 
 ### 4. Start the Bot
 ```bash
@@ -160,9 +160,11 @@ APT=tools
 
 To create a Discloud upload package:
 ```bash
-tar -a -c -f bobby-bot.zip src assets data package.json package-lock.json discloud.config .discloudignore .env
+tar -a -c -f bobby-bot.zip src assets package.json package-lock.json discloud.config .discloudignore
 ```
-Upload `bobby-bot.zip` directly to Discloud via dashboard or CLI.
+Upload `bobby-bot.zip` directly to Discloud via dashboard or CLI, and set your environment variables in the Discloud panel.
+
+> ⚠️ **Never zip `.env` or `data/settings.json` into reusable archives.** Do not include `.env` (bot token, API keys) or `data/settings.json` (per-guild provider keys and server settings) in any archive you share, commit, or reuse for another deployment — anyone with that zip has full control of your bot. If you must deploy with them, keep the archive private, upload it only to your own Discloud account, and delete local copies immediately afterwards.
 
 ---
 

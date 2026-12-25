@@ -1,5 +1,4 @@
 import { z } from 'zod';
-import vm from 'node:vm';
 import { PermissionFlagsBits, ActionRowBuilder, StringSelectMenuBuilder, StringSelectMenuOptionBuilder } from 'discord.js';
 import { getSnapshot } from '../discord/snapshot.js';
 import {
@@ -14,7 +13,7 @@ import { bitfieldToKeyNames, WHITELISTED_PERMISSIONS } from '../discord/permissi
 import {
   getGuildConfig,
   updateGuildConfig,
-  getGuildMemories,
+  getGuildMemoryEntries,
   setGuildMemory,
   deleteGuildMemory,
   getGuildReactionRoles,
@@ -709,7 +708,7 @@ registerTool({
       color: z.string().optional(),
       hoist: z.boolean().optional(),
       mentionable: z.boolean().optional(),
-      permissions: z.array(z.string()).optional()
+      permissions: z.array(permissionNameSchema).optional()
     })).optional(),
     categories: z.array(z.object({
       name: z.string().min(1),
@@ -2687,34 +2686,70 @@ registerTool({
   }
 });
 
+export function resolveDefaultMemoryScope(context = {}) {
+  const channel = context.channel;
+  const guild = context.guild;
+  if (!channel?.permissionsFor || !guild?.id || !guild?.roles) return 'public';
+  try {
+    const everyone = guild.roles.everyone || guild.roles.cache?.get?.(guild.id) || { id: guild.id };
+    const perms = channel.permissionsFor(everyone);
+    if (perms && typeof perms.has === 'function' && !perms.has(PermissionFlagsBits.ViewChannel)) {
+      return 'staff';
+    }
+  } catch (_) {}
+  return 'public';
+}
+
+function callerIsStaffForMemories(context = {}) {
+  if (context.isStaff === true || context.isStaffMember === true || context.staff === true) return true;
+  if (context.member) return isStaffMember(context.member, context.guild || null);
+  return false;
+}
+
+function visibleMemoriesForContext(guildId, context = {}) {
+  const entries = getGuildMemoryEntries(guildId);
+  const staff = callerIsStaffForMemories(context);
+  const visible = {};
+  for (const [key, entry] of Object.entries(entries)) {
+    if (entry.scope === 'staff' && !staff) continue;
+    visible[key] = entry.value;
+  }
+  return visible;
+}
+
 // -------------------------------------------------------------
 // Tool: save_memory (Persistent Scratchpad)
 // -------------------------------------------------------------
 registerTool({
   name: 'save_memory',
-  description: 'Save a key-value fact, note, or piece of server information to Bobby’s persistent scratchpad memory for this server.',
+  description: 'Save a key-value fact, note, or piece of server information to Bobby’s persistent scratchpad memory for this server. Use scope "staff" for staff-only facts saved from private channels; defaults to "staff" in private channels and "public" elsewhere.',
   destructive: false,
   parameters: {
     type: 'object',
     properties: {
       key: { type: 'string', description: 'Unique identifier or topic name for this memory (e.g. "rules_summary", "faq", "stream_schedule")' },
-      value: { type: 'string', description: 'Content or information to remember' }
+      value: { type: 'string', description: 'Content or information to remember' },
+      scope: { type: 'string', enum: ['public', 'staff'], description: 'Visibility scope. "staff" memories are hidden from non-staff callers.' }
     },
     required: ['key', 'value'],
     additionalProperties: false
   },
   schema: z.object({
     key: z.string().min(1).max(100),
-    value: z.string().min(1).max(2000)
+    value: z.string().min(1).max(2000),
+    scope: z.enum(['public', 'staff']).optional()
   }),
   handler: async (args, context = {}) => {
     try {
       const guildId = context.guildId || context.guild?.id || (await getGuild()).id;
-      const memory = setGuildMemory(guildId, args.key, args.value);
+      const scope = args.scope || resolveDefaultMemoryScope(context);
+      const channelId = context.channelId || context.channel?.id || undefined;
+      const memory = setGuildMemory(guildId, args.key, args.value, { scope, channelId });
       return {
         ok: true,
         key: memory.key,
         value: memory.value,
+        scope: memory.scope,
         message: `Saved memory for "${memory.key}".`
       };
     } catch (err) {
@@ -2743,7 +2778,7 @@ registerTool({
   handler: async (args, context = {}) => {
     try {
       const guildId = context.guildId || context.guild?.id || (await getGuild()).id;
-      const memories = getGuildMemories(guildId);
+      const memories = visibleMemoriesForContext(guildId, context);
       if (!memories || Object.keys(memories).length === 0) {
         return { ok: true, count: 0, memories: {}, message: 'No memories saved yet for this server.' };
       }
@@ -2830,7 +2865,7 @@ registerTool({
   handler: async (_args, context = {}) => {
     try {
       const guildId = context.guildId || context.guild?.id || (await getGuild()).id;
-      const memories = getGuildMemories(guildId);
+      const memories = visibleMemoriesForContext(guildId, context);
       const keys = Object.keys(memories);
       return {
         ok: true,
@@ -2844,40 +2879,258 @@ registerTool({
   }
 });
 
-export function safeEvaluateMath(expression) {
-  try {
-    const expr = String(expression || '').trim();
-    const forbidden = /\b(constructor|prototype|__proto__|global|process|import|require|eval|Function|this|window|globalThis|fetch|Buffer)\b/i;
-    if (forbidden.test(expr)) {
-      return { ok: false, error: 'Forbidden keyword or pattern in math expression.' };
+const MATH_FUNCTION_ALLOWLIST = Object.freeze({
+  abs: Math.abs,
+  acos: Math.acos,
+  asin: Math.asin,
+  atan: Math.atan,
+  atan2: Math.atan2,
+  cbrt: Math.cbrt,
+  ceil: Math.ceil,
+  cos: Math.cos,
+  exp: Math.exp,
+  floor: Math.floor,
+  hypot: Math.hypot,
+  log: Math.log,
+  log10: Math.log10,
+  log2: Math.log2,
+  max: Math.max,
+  min: Math.min,
+  pow: Math.pow,
+  round: Math.round,
+  sign: Math.sign,
+  sin: Math.sin,
+  sqrt: Math.sqrt,
+  tan: Math.tan,
+  trunc: Math.trunc
+});
+
+const MATH_CONSTANT_ALLOWLIST = Object.freeze({
+  PI: Math.PI,
+  E: Math.E
+});
+
+function mathForbiddenError() {
+  const err = new Error('Forbidden keyword or pattern in math expression.');
+  err.isForbiddenMath = true;
+  return err;
+}
+
+function tokenizeMathExpression(expr) {
+  const tokens = [];
+  let i = 0;
+  while (i < expr.length) {
+    const ch = expr[i];
+    if (/\s/.test(ch)) {
+      i++;
+      continue;
+    }
+    const rest = expr.slice(i);
+
+    const numberMatch = rest.match(/^(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?/);
+    if (numberMatch && /[\d.]/.test(ch)) {
+      const value = Number(numberMatch[0]);
+      if (!Number.isFinite(value)) throw new Error(`Number "${numberMatch[0]}" is out of range.`);
+      tokens.push({ type: 'number', value });
+      i += numberMatch[0].length;
+      continue;
     }
 
-    const sandbox = Object.create(null);
-    sandbox.Math = Math;
-    sandbox.Number = Number;
-    sandbox.parseInt = parseInt;
-    sandbox.parseFloat = parseFloat;
-    sandbox.isFinite = isFinite;
-    sandbox.isNaN = isNaN;
-    sandbox.BigInt = BigInt;
+    const identMatch = rest.match(/^[A-Za-z_][A-Za-z0-9_]*/);
+    if (identMatch) {
+      tokens.push({ type: 'identifier', value: identMatch[0] });
+      i += identMatch[0].length;
+      continue;
+    }
 
-    const vmContext = vm.createContext(sandbox);
-    const rawResult = vm.runInContext(expr, vmContext, {
-      timeout: 100,
-      displayErrors: false
-    });
+    if (rest.startsWith('**')) {
+      tokens.push({ type: 'operator', value: '**' });
+      i += 2;
+      continue;
+    }
+    if ('+-*/%^(),.'.includes(ch)) {
+      tokens.push({ type: ch === '(' || ch === ')' || ch === ',' || ch === '.' ? 'punctuation' : 'operator', value: ch });
+      i++;
+      continue;
+    }
 
-    if (typeof rawResult === 'function' || typeof rawResult === 'symbol') {
-      return { ok: false, error: 'Expression did not return a valid numeric or value result.' };
+    throw mathForbiddenError();
+  }
+  tokens.push({ type: 'eof', value: null });
+  return tokens;
+}
+
+export function safeEvaluateMath(expression) {
+  const MAX_DEPTH = 32;
+  const MAX_EXPONENT = 10000;
+  try {
+    const expr = String(expression ?? '').trim();
+    if (!expr) {
+      return { ok: false, error: 'Math evaluation failed: Expression is empty.' };
+    }
+    if (expr.length > 300) {
+      return { ok: false, error: 'Math evaluation failed: Expression exceeds maximum length of 300 characters.' };
+    }
+
+    const tokens = tokenizeMathExpression(expr);
+    let pos = 0;
+    const peek = () => tokens[pos];
+    const consume = () => tokens[pos++];
+    const isOperator = (value) => peek().type === 'operator' && peek().value === value;
+    const isPunctuation = (value) => peek().type === 'punctuation' && peek().value === value;
+
+    function assertDepth(depth) {
+      if (depth > MAX_DEPTH) throw new Error('Expression exceeds maximum depth of 32.');
+    }
+
+    function parseExpression(depth) {
+      return parseAdditive(depth);
+    }
+
+    function parseAdditive(depth) {
+      assertDepth(depth);
+      let value = parseMultiplicative(depth);
+      while (isOperator('+') || isOperator('-')) {
+        const op = consume().value;
+        const rhs = parseMultiplicative(depth);
+        value = op === '+' ? value + rhs : value - rhs;
+      }
+      return value;
+    }
+
+    function parseMultiplicative(depth) {
+      assertDepth(depth);
+      let value = parsePower(depth);
+      while (isOperator('*') || isOperator('/') || isOperator('%')) {
+        const op = consume().value;
+        const rhs = parsePower(depth);
+        if (op === '*') value = value * rhs;
+        else if (op === '/') value = value / rhs;
+        else value = value % rhs;
+      }
+      return value;
+    }
+
+    function parsePower(depth) {
+      assertDepth(depth);
+      const base = parseUnary(depth + 1);
+      if (isOperator('**') || isOperator('^')) {
+        consume();
+        const exponent = parsePower(depth + 1);
+        if (!Number.isFinite(exponent) || Math.abs(exponent) > MAX_EXPONENT) {
+          throw new Error('Exponent is too large.');
+        }
+        return base ** exponent;
+      }
+      return base;
+    }
+
+    function parseUnary(depth) {
+      assertDepth(depth);
+      if (isOperator('+') || isOperator('-')) {
+        const op = consume().value;
+        const value = parseUnary(depth + 1);
+        return op === '-' ? -value : value;
+      }
+      return parsePrimary(depth);
+    }
+
+    function parseArgumentList(depth) {
+      assertDepth(depth);
+      if (!isPunctuation('(')) throw mathForbiddenError();
+      consume();
+      const args = [];
+      if (isPunctuation(')')) {
+        consume();
+        return args;
+      }
+      for (;;) {
+        args.push(parseExpression(depth + 1));
+        if (isPunctuation(',')) {
+          consume();
+          continue;
+        }
+        break;
+      }
+      if (!isPunctuation(')')) throw new Error('Expected ")" in function call.');
+      consume();
+      return args;
+    }
+
+    function parsePrimary(depth) {
+      assertDepth(depth);
+      const token = peek();
+
+      if (token.type === 'number') {
+        consume();
+        return token.value;
+      }
+
+      if (isPunctuation('(')) {
+        consume();
+        const value = parseExpression(depth + 1);
+        if (!isPunctuation(')')) throw new Error('Expected ")".');
+        consume();
+        return value;
+      }
+
+      if (token.type === 'identifier') {
+        const name = token.value;
+
+        if (name === 'Math') {
+          consume();
+          if (!isPunctuation('.')) throw mathForbiddenError();
+          consume();
+          const member = peek();
+          if (member.type !== 'identifier') throw mathForbiddenError();
+          consume();
+          if (Object.prototype.hasOwnProperty.call(MATH_CONSTANT_ALLOWLIST, member.value) && !isPunctuation('(')) {
+            return MATH_CONSTANT_ALLOWLIST[member.value];
+          }
+          if (!Object.prototype.hasOwnProperty.call(MATH_FUNCTION_ALLOWLIST, member.value)) {
+            throw mathForbiddenError();
+          }
+          const args = parseArgumentList(depth + 1);
+          return MATH_FUNCTION_ALLOWLIST[member.value](...args);
+        }
+
+        if (Object.prototype.hasOwnProperty.call(MATH_CONSTANT_ALLOWLIST, name)) {
+          consume();
+          if (isPunctuation('(') || isPunctuation('.')) throw mathForbiddenError();
+          return MATH_CONSTANT_ALLOWLIST[name];
+        }
+
+        if (Object.prototype.hasOwnProperty.call(MATH_FUNCTION_ALLOWLIST, name)) {
+          consume();
+          const args = parseArgumentList(depth + 1);
+          return MATH_FUNCTION_ALLOWLIST[name](...args);
+        }
+
+        throw mathForbiddenError();
+      }
+
+      if (token.type === 'eof') throw new Error('Unexpected end of expression.');
+      throw new Error(`Unexpected token "${token.value}".`);
+    }
+
+    const result = parseExpression(0);
+    if (peek().type !== 'eof') {
+      throw new Error(`Unexpected token "${peek().value}".`);
+    }
+    if (typeof result !== 'number' || !Number.isFinite(result)) {
+      return { ok: false, error: 'Math evaluation failed: Result is not a finite number.' };
     }
 
     return {
       ok: true,
       expression: expr,
-      result: String(rawResult)
+      result: String(result)
     };
   } catch (err) {
-    return { ok: false, error: `Math evaluation failed: ${err.message}` };
+    if (err?.isForbiddenMath) {
+      return { ok: false, error: 'Forbidden keyword or pattern in math expression.' };
+    }
+    return { ok: false, error: `Math evaluation failed: ${err?.message || 'unknown error'}` };
   }
 }
 
@@ -2886,7 +3139,7 @@ export function safeEvaluateMath(expression) {
 // -------------------------------------------------------------
 registerTool({
   name: 'evaluate_math',
-  description: 'Safely calculate a mathematical expression or perform numeric computation in an isolated sandbox. Supports Math.* functions, arithmetic operators (+, -, *, /, %, **), bitwise operations, trigonometry, logarithms, etc.',
+  description: 'Safely calculate a mathematical expression with a pure arithmetic parser. Supports + - * / % ** ^, parentheses, PI/E, and allowlisted Math.* functions such as Math.sqrt, Math.sin, Math.log and Math.max.',
   destructive: false,
   parameters: {
     type: 'object',
@@ -3771,9 +4024,6 @@ export function isOwnerOrAdmin(member, guild, client = null) {
   if (!member) return false;
   if (isServerOwner(member, guild, client)) return true;
   if (member.permissions?.has?.(PermissionFlagsBits.Administrator)) return true;
-  if (member.permissions?.has?.(PermissionFlagsBits.ManageGuild)) return true;
-  if (member.roles?.cache?.some?.((r) => /^(admin|administrator|head admin|owner)$/i.test(r.name))) return true;
-  if (member.roles?.highest?.name && /^(admin|administrator|head admin|owner)$/i.test(member.roles.highest.name)) return true;
   return false;
 }
 

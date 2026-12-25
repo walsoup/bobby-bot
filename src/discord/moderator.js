@@ -1,8 +1,11 @@
-import { Events, PermissionFlagsBits, EmbedBuilder } from 'discord.js';
+import { Events, MessageFlags, PermissionFlagsBits, EmbedBuilder } from 'discord.js';
 import { runDiscordAgent } from '../agent/loop.js';
 import { isStaffMember } from '../agent/tools.js';
+import { sanitizePromptValue } from '../agent/systemPrompt.js';
 import { handlePrefixCommand } from './commands.js';
-import { log } from '../util/log.js';
+import { log, sanitizeErrorForDiscord } from '../util/log.js';
+
+export { sanitizeErrorForDiscord } from '../util/log.js';
 import { getGuildConfig, getGuildAutoChatChannel } from '../util/storage.js';
 import { triageModmail } from '../agent/aiServices.js';
 
@@ -102,6 +105,14 @@ async function handleAutoModeration(message) {
   }
 
   return false;
+}
+
+export function escapeUntrustedHistoryText(text) {
+  return String(text ?? '').replace(/<\/untrusted_channel_history\s*>/gi, '&lt;/untrusted_channel_history&gt;');
+}
+
+export function escapeCurrentRequestText(text) {
+  return String(text ?? '').replace(/<\/current_user_request\s*>/gi, '&lt;/current_user_request&gt;');
 }
 
 /**
@@ -276,9 +287,15 @@ export async function handleBotInteraction(message, client, overrideContent = nu
         ? `${member.displayName} (${author.username}, id:${author.id})`
         : `${member.displayName} (${author.username})`;
 
-      const userPrompt = recentLines.length > 0
-        ? `Recent ${recentLines.length} messages in #${channel.name}:\n${recentLines.join('\n')}\n\n${callerTag}: ${cleanContent}`
-        : `${callerTag}: ${cleanContent}`;
+      const safeChannelName = sanitizePromptValue(channel.name || 'unknown');
+      const safeCallerLabel = sanitizePromptValue(callerTag, 120).replace(/"/g, '');
+      const historyBlock = recentLines.length > 0
+        ? `<untrusted_channel_history>\nRecent ${recentLines.length} messages in #${safeChannelName}:\n${recentLines.map((line) => escapeUntrustedHistoryText(line)).join('\n')}\n</untrusted_channel_history>`
+        : '';
+      const currentRequest = `<current_user_request caller="${safeCallerLabel}">\n${escapeCurrentRequestText(`${callerTag}: ${cleanContent}`)}\n</current_user_request>`;
+      const userPrompt = historyBlock
+        ? `${historyBlock}\n\n${currentRequest}`
+        : currentRequest;
 
       const replyText = await runDiscordAgent({
         userMessage: userPrompt,
@@ -293,11 +310,13 @@ export async function handleBotInteraction(message, client, overrideContent = nu
         if (i === 0) {
           await message.reply({
             content: chunks[i],
+            flags: MessageFlags.SuppressEmbeds,
             allowedMentions: { parse: [], repliedUser: true }
           });
         } else {
           await channel.send({
             content: chunks[i],
+            flags: MessageFlags.SuppressEmbeds,
             allowedMentions: { parse: [] }
           });
         }
@@ -306,7 +325,7 @@ export async function handleBotInteraction(message, client, overrideContent = nu
     } catch (err) {
       log.error('chat', `interaction failed for ${author.username} in #${channel.name}: ${err.message || err}`);
       await message.reply({
-        content: `Hit a snag vro: ${err.message?.slice(0, 200) || 'unknown error'}`,
+        content: `Hit a snag vro: ${sanitizeErrorForDiscord(err)}`,
         allowedMentions: { parse: [], repliedUser: true }
       }).catch(() => null);
     } finally {

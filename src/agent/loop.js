@@ -196,21 +196,46 @@ async function resolveRoleObject(guild, roleIdentifier) {
   return roles.find((r) => r.name.toLowerCase() === target || r.name.toLowerCase() === cleaned.toLowerCase()) || null;
 }
 
-async function checkCallerCanViewChannel(member, guild, channelIdentifier) {
-  if (!channelIdentifier || !guild?.channels) return { ok: true };
-  const channels = await guild.channels.fetch().catch(() => null);
-  if (!channels) return { ok: true };
-  const cleaned = String(channelIdentifier).trim().replace(/^#/, '').toLowerCase();
-  const ch = channels.find(
-    (c) => c && (String(c.id) === String(channelIdentifier).trim() || c.name.toLowerCase() === cleaned)
-  );
-  if (ch && ch.permissionsFor) {
+export async function checkCallerCanViewChannel(member, guild, channelIdentifier, options = {}) {
+  const failClosed = { ok: false, error: 'Target channel could not be verified or accessed.' };
+  try {
+    if (!channelIdentifier || !guild?.channels) return failClosed;
+    const channels = await guild.channels.fetch().catch(() => null);
+    if (!channels) return failClosed;
+    const channelIdText = String(channelIdentifier).trim();
+    const cleaned = channelIdText.replace(/^#/, '').toLowerCase();
+    const findInCollection = (collection) => {
+      if (!collection) return null;
+      if (typeof collection.find === 'function') {
+        return collection.find(
+          (c) => c && (String(c.id) === channelIdText || String(c.name || '').toLowerCase() === cleaned)
+        );
+      }
+      if (typeof collection.get === 'function') {
+        const byId = collection.get(channelIdText);
+        if (byId) return byId;
+      }
+      return null;
+    };
+    let ch = findInCollection(channels);
+    if (!ch && typeof guild.channels.fetch === 'function' && /^\d{17,20}$/.test(channelIdText)) {
+      ch = await guild.channels.fetch(channelIdText).catch(() => null);
+    }
+    if (!ch) return failClosed;
+    if (!ch.permissionsFor) return failClosed;
+
     const permsInChannel = ch.permissionsFor(member);
-    if (!permsInChannel || !permsInChannel.has(PermissionFlagsBits.ViewChannel)) {
+    if (!permsInChannel || typeof permsInChannel.has !== 'function') return failClosed;
+    if (!permsInChannel.has(PermissionFlagsBits.ViewChannel)) {
       return { ok: false, error: `You lack permission to view #${ch.name} on this server.` };
     }
+    if (options.requireHistory && !permsInChannel.has(PermissionFlagsBits.ReadMessageHistory)) {
+      return { ok: false, error: `You lack permission to view #${ch.name} on this server.` };
+    }
+    return { ok: true };
+  } catch (_) {
+    return failClosed;
   }
-  return { ok: true };
 }
 
 /**
@@ -316,6 +341,13 @@ export async function assertTargetScopeForCaller(member, guild, toolName, args =
     }
   }
 
+  if (toolName === 'batch_create_structure' && Array.isArray(args.roles)) {
+    for (const r of args.roles) {
+      const pc = checkPermissionListSubset(member, r.permissions || []);
+      if (!pc.ok) return pc;
+    }
+  }
+
   // 3. Overwrite permission subset + channel visibility checks
   if (toolName === 'set_channel_permissions') {
     const vc = await checkCallerCanViewChannel(member, guild, args.channel_id);
@@ -354,8 +386,11 @@ export async function assertTargetScopeForCaller(member, guild, toolName, args =
     }
   }
 
+  const HISTORY_READING_TOOLS = new Set(['get_channel_messages', 'summarize_channel', 'translate_message', 'read_channel_history']);
   for (const chIdent of channelTargets) {
-    const vc = await checkCallerCanViewChannel(member, guild, chIdent);
+    const vc = await checkCallerCanViewChannel(member, guild, chIdent, {
+      requireHistory: HISTORY_READING_TOOLS.has(toolName)
+    });
     if (!vc.ok) return vc;
   }
 
@@ -389,11 +424,6 @@ const READ_ONLY_TOOLS = new Set([
 export async function runDiscordAgent({ userMessage, sessionKey, member, guild, channel }) {
   const targetGuildId = String(guild?.id || '');
   return guildScope.run(targetGuildId, async () => {
-    // Dynamically lock process.env.DISCORD_GUILD_ID to the invoking guild
-    if (targetGuildId) {
-      process.env.DISCORD_GUILD_ID = targetGuildId;
-    }
-
     const aiConfig = getAIConfig(guild?.id);
     const openai = getOpenAIClient({}, guild?.id);
     const model = aiConfig.model;

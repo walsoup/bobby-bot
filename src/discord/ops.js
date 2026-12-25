@@ -1,6 +1,7 @@
 import {
   ChannelType,
   OverwriteType,
+  PermissionFlagsBits,
   PermissionsBitField,
   AutoModerationRuleEventType,
   AutoModerationRuleTriggerType,
@@ -72,6 +73,26 @@ async function checkRoleHierarchy(guild, targetRoleId) {
   }
 
   return targetRole;
+}
+
+function roleHasAdministrator(role) {
+  if (!role?.permissions) return false;
+  try {
+    if (typeof role.permissions.has === 'function') {
+      return role.permissions.has(PermissionFlagsBits.Administrator);
+    }
+  } catch (_) {}
+  try {
+    return new PermissionsBitField(role.permissions).has(PermissionFlagsBits.Administrator);
+  } catch (_) {
+    return false;
+  }
+}
+
+function assertRoleDoesNotHaveAdministrator(role) {
+  if (roleHasAdministrator(role)) {
+    throw new Error(`Cannot assign, modify, or delete a role with Administrator permission ("${role.name}").`);
+  }
 }
 
 /**
@@ -589,6 +610,10 @@ export async function editRoleOp(args) {
       const guild = await getGuild();
       const resolvedRoleId = await resolveRoleId(guild, role_id);
       const role = await checkRoleHierarchy(guild, resolvedRoleId);
+      assertRoleDoesNotHaveAdministrator(role);
+      if (Array.isArray(permissions) && permissions.includes('Administrator')) {
+        throw new Error('Cannot grant Administrator permission to any role.');
+      }
 
       const editData = {};
       if (name !== undefined && role.id !== guild.id) editData.name = name; // Can't rename @everyone
@@ -628,6 +653,7 @@ export async function deleteRoleOp(args) {
       }
 
       const role = await checkRoleHierarchy(guild, resolvedRoleId);
+      assertRoleDoesNotHaveAdministrator(role);
       const roleName = role.name;
       await role.delete();
 
@@ -1245,6 +1271,10 @@ export async function batchEditRolesOp(args, context = {}) {
         });
 
         if (!role) continue;
+        if (roleHasAdministrator(role) || (Array.isArray(rDef.permissions) && rDef.permissions.includes('Administrator'))) {
+          updatedRoles.push({ id: rDef.role_id, error: 'Cannot assign, modify, or delete a role with Administrator permission.', status: 'failed' });
+          continue;
+        }
 
         const editData = {};
         if (rDef.name !== undefined && role.id !== guild.id) editData.name = rDef.name;
@@ -1310,6 +1340,10 @@ export async function batchDeleteRolesOp(args, context = {}) {
         });
 
         if (!role) continue;
+        if (roleHasAdministrator(role)) {
+          deletedRoles.push({ id, error: 'Cannot assign, modify, or delete a role with Administrator permission.', status: 'failed' });
+          continue;
+        }
 
         const name = role.name;
         await role.delete();
@@ -1786,6 +1820,7 @@ export async function assignMemberRoleOp(args) {
 
       const resolvedRoleId = await resolveRoleId(guild, role_id);
       const role = await checkRoleHierarchy(guild, resolvedRoleId);
+      assertRoleDoesNotHaveAdministrator(role);
       await checkMemberHierarchy(guild, member);
 
       await member.roles.add(role, reason || undefined);
@@ -1820,6 +1855,7 @@ export async function removeMemberRoleOp(args) {
 
       const resolvedRoleId = await resolveRoleId(guild, role_id);
       const role = await checkRoleHierarchy(guild, resolvedRoleId);
+      assertRoleDoesNotHaveAdministrator(role);
       await checkMemberHierarchy(guild, member);
 
       await member.roles.remove(role, reason || undefined);

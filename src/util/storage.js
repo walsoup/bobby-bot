@@ -82,20 +82,107 @@ export function updateGuildConfig(guildId, updaterFn) {
   return cfg;
 }
 
-export function getGuildMemories(guildId) {
-  if (!guildId || typeof guildId !== 'string') return {};
-  const cfg = getGuildConfig(guildId);
-  return cfg.memories || {};
+/**
+ * Normalize a stored memory entry to { value, scope, channelId? }.
+ * Legacy plain-string entries are treated as public memories.
+ */
+export function normalizeGuildMemoryEntry(entry) {
+  if (typeof entry === 'string') return { value: entry, scope: 'public' };
+  if (!entry || typeof entry !== 'object') {
+    return { value: entry == null ? '' : String(entry), scope: 'public' };
+  }
+  const normalized = {
+    value: entry.value != null ? String(entry.value) : '',
+    scope: entry.scope === 'staff' ? 'staff' : 'public'
+  };
+  const channelId = entry.channelId ?? entry.channel_id;
+  if (channelId) normalized.channelId = String(channelId);
+  return normalized;
 }
 
-export function setGuildMemory(guildId, key, value) {
+export function getGuildMemoryEntries(guildId) {
+  if (!guildId || typeof guildId !== 'string') return {};
+  const cfg = getGuildConfig(guildId);
+  const raw = cfg.memories || {};
+  const entries = {};
+  for (const [key, entry] of Object.entries(raw)) {
+    entries[key] = normalizeGuildMemoryEntry(entry);
+  }
+  return entries;
+}
+
+/**
+ * Backwards-compatible plain-string memory map (legacy string entries and
+ * public entries). Staff-scoped entries are excluded by default so unseen
+ * callers cannot leak them; trusted server-side callers may opt in with
+ * `getGuildMemories(guildId, { includeStaff: true })` (or `true`).
+ * Note: no production caller currently uses this helper — the memory tools
+ * and !recall/!memories filter via getGuildMemoryEntries + caller staff checks.
+ */
+export function getGuildMemories(guildId, options = {}) {
+  if (!guildId || typeof guildId !== 'string') return {};
+  const includeStaff = options === true || options?.includeStaff === true;
+  const entries = getGuildMemoryEntries(guildId);
+  const memories = {};
+  for (const [key, entry] of Object.entries(entries)) {
+    if (entry.scope === 'staff' && !includeStaff) continue;
+    memories[key] = entry.value;
+  }
+  return memories;
+}
+
+export function setGuildMemory(guildId, key, value, options = undefined) {
   if (!guildId || typeof guildId !== 'string') throw new Error('guildId must be a valid non-empty string to store memories.');
   const cleanKey = String(key).trim().toLowerCase();
+
+  let text = value;
+  let scope = 'public';
+  let channelId = null;
+  let explicitScope = false;
+
+  if (value && typeof value === 'object' && !Array.isArray(value)) {
+    text = value.value;
+    if (value.scope !== undefined) {
+      scope = value.scope;
+      explicitScope = true;
+    }
+    channelId = value.channelId ?? value.channel_id ?? null;
+  }
+  if (typeof options === 'string') {
+    scope = options;
+    explicitScope = true;
+  } else if (options && typeof options === 'object') {
+    if (options.scope !== undefined) {
+      scope = options.scope;
+      explicitScope = true;
+    }
+    channelId = options.channelId ?? options.channel_id ?? channelId;
+  }
+
+  const cleanScope = scope === 'staff' ? 'staff' : 'public';
+  const cleanValue = String(text ?? '').trim();
+  const cleanChannelId = channelId ? String(channelId) : null;
+
   updateGuildConfig(guildId, (cfg) => {
     if (!cfg.memories) cfg.memories = {};
-    cfg.memories[cleanKey] = String(value).trim();
+    // Legacy 3-argument calls keep the plain-string storage form (public).
+    // Explicitly scoped entries are stored as { value, scope, channelId? }.
+    if (cleanScope === 'staff' || explicitScope || cleanChannelId) {
+      cfg.memories[cleanKey] = {
+        value: cleanValue,
+        scope: cleanScope,
+        ...(cleanChannelId ? { channelId: cleanChannelId } : {})
+      };
+    } else {
+      cfg.memories[cleanKey] = cleanValue;
+    }
   });
-  return { key: cleanKey, value };
+  return {
+    key: cleanKey,
+    value: cleanValue,
+    scope: cleanScope,
+    ...(cleanChannelId ? { channelId: cleanChannelId } : {})
+  };
 }
 
 export function deleteGuildMemory(guildId, key) {
@@ -197,17 +284,56 @@ export function exportGuildConfig(guildId) {
   return cfg;
 }
 
+const FORBIDDEN_IMPORT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function isPlainObject(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+export function sanitizeImportedConfigValue(value, depth = 0) {
+  if (depth > 50) {
+    throw new Error('Invalid configuration object: payload is nested too deeply.');
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => sanitizeImportedConfigValue(item, depth + 1));
+  }
+  if (isPlainObject(value)) {
+    const clean = {};
+    for (const [key, item] of Object.entries(value)) {
+      if (FORBIDDEN_IMPORT_KEYS.has(key)) continue;
+      clean[key] = sanitizeImportedConfigValue(item, depth + 1);
+    }
+    return clean;
+  }
+  if (value === null || typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
+    return value;
+  }
+  throw new Error('Invalid configuration object: values must be plain JSON data.');
+}
+
 export function importGuildConfig(guildId, newConfig) {
-  if (!guildId || typeof newConfig !== 'object' || newConfig === null) {
+  if (!guildId || !isPlainObject(newConfig)) {
     throw new Error('Invalid configuration object.');
   }
-  const target = newConfig[guildId] ? newConfig[guildId] : newConfig;
+  const sanitized = sanitizeImportedConfigValue(newConfig);
+  const targetRaw = isPlainObject(sanitized[guildId]) ? sanitized[guildId] : sanitized;
+  if (!isPlainObject(targetRaw)) {
+    throw new Error('Invalid configuration object.');
+  }
+  // Imported backups must never set, overwrite, or delete the live ai_config.
+  const target = { ...targetRaw };
+  delete target.ai_config;
+
   const all = loadSettings();
+  const existing = all[guildId];
+  const preservedAiConfig = existing && 'ai_config' in existing ? existing.ai_config : null;
   all[guildId] = {
     welcome: target.welcome || { enabled: false, channelId: null, message: null },
     autorole: target.autorole || { enabled: false, roleId: null },
     reaction_roles: target.reaction_roles || {},
-    ai_config: target.ai_config || null,
+    ai_config: preservedAiConfig,
     persona_mode: target.persona_mode || 'vro',
     memories: target.memories || {},
     warnings: target.warnings || {},
@@ -218,7 +344,15 @@ export function importGuildConfig(guildId, newConfig) {
     suggestions: target.suggestions || { channelId: null, list: {} },
     giveaways: target.giveaways || {},
     starboard: target.starboard || { channelId: null, threshold: 3, entries: {} },
-    tickets: target.tickets || { counter: 0, active: {} }
+    tickets: target.tickets || { counter: 0, active: {} },
+    timezone: target.timezone || existing?.timezone || 'UTC',
+    game_scores: target.game_scores || existing?.game_scores || {},
+    ...(target.chatter || existing?.chatter ? { chatter: target.chatter || existing.chatter } : {}),
+    ...(target.auto_chat_channel !== undefined
+      ? { auto_chat_channel: target.auto_chat_channel }
+      : existing?.auto_chat_channel !== undefined
+        ? { auto_chat_channel: existing.auto_chat_channel }
+        : {})
   };
   persistSettings();
   return all[guildId];

@@ -243,6 +243,7 @@ function attachEventHandlers(client) {
 
 async function loginClientWithFallback(token) {
   const baseClientOptions = {
+    allowedMentions: { parse: [] },
     partials: CLIENT_PARTIALS,
     makeCache: Options.cacheWithLimits({
       MessageManager: 35,
@@ -490,7 +491,8 @@ export async function resolveGiveaway(client, gway) {
 
     if (winners.length > 0) {
       await channel.send({
-        content: `Congratulations ${winners.map((id) => `<@${id}>`).join(', ')}! You won the giveaway for **${gway.prize}**!`
+        content: `Congratulations ${winners.map((id) => `<@${id}>`).join(', ')}! You won the giveaway for **${gway.prize}**!`,
+        allowedMentions: { users: winners }
       });
     } else {
       await channel.send({
@@ -805,6 +807,8 @@ async function performSelfCheck(readyClient, hasPrivileged = true) {
  */
 export async function getGuild(targetGuildId = null) {
   const scopeGuildId = guildScope.getStore();
+  // process.env.DISCORD_GUILD_ID is only a static boot-time fallback from .env;
+  // it is never mutated at runtime (per-request scope comes from guildScope).
   const guildId = (targetGuildId || scopeGuildId || process.env.DISCORD_GUILD_ID || '').trim();
   if (!guildId) {
     throw new Error('Target Guild ID is not provided in context.');

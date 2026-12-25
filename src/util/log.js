@@ -23,7 +23,40 @@ const LEVEL_COLOR = {
   ERROR: colors.red
 };
 
-const SENSITIVE_KEY = /token|secret|apikey|api_key|password|webhookurl|webhook_url|^url$/i;
+const SENSITIVE_KEY = /token|secret|apikey|api_key|password|webhookurl|webhook_url|baseurl|base_url|authorization|bearer|cookie|credential|^url$/i;
+
+export function redactSensitive(value, depth = 0) {
+  if (depth > 10) return '[truncated]';
+  if (Array.isArray(value)) {
+    return value.map((item) => redactSensitive(item, depth + 1));
+  }
+  if (value && typeof value === 'object') {
+    const clean = {};
+    for (const [key, item] of Object.entries(value)) {
+      clean[key] = SENSITIVE_KEY.test(key) ? '[redacted]' : redactSensitive(item, depth + 1);
+    }
+    return clean;
+  }
+  return value;
+}
+
+export const redactForLog = redactSensitive;
+
+/**
+ * Strip URLs, bearer tokens, and file paths before showing an error in Discord.
+ */
+export function sanitizeErrorForDiscord(err, maxLength = 200) {
+  let message = err?.message || String(err ?? 'unknown error');
+  message = message
+    .replace(/Bearer\s+[A-Za-z0-9._\-+/=]+/gi, 'Bearer [redacted]')
+    .replace(/https?:\/\/[^\s'")\]]+/gi, '[url]')
+    .replace(/[A-Za-z]:\\(?:[^\s\\/:*?"<>|]+\\)*[^\s\\/:*?"<>|]*/g, '[path]')
+    .replace(/(?:\/[\w.\-~]+){2,}/g, '[path]')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, maxLength);
+  return message || 'unknown error';
+}
 const MAX_VALUE_LEN = 180;
 const WRITE_FILES = process.env.BOBBY_FILE_LOGS === '1';
 
@@ -105,9 +138,9 @@ export function auditLog({ tool, args, ok, result, error, caller, guild, channel
   const logEntry = {
     timestamp,
     tool,
-    args,
+    args: redactSensitive(args),
     ok,
-    result: ok ? result : undefined,
+    result: ok ? redactSensitive(result) : undefined,
     error: !ok ? error : undefined,
     caller,
     guild,

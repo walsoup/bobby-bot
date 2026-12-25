@@ -1,7 +1,7 @@
 import { EmbedBuilder, PermissionFlagsBits, ChannelType, ActionRowBuilder, ButtonBuilder, ButtonStyle } from 'discord.js';
 import {
   getGuildConfig,
-  getGuildMemories,
+  getGuildMemoryEntries,
   setGuildMemory,
   deleteGuildMemory,
   getGuildReactionRoles,
@@ -45,8 +45,12 @@ import {
   getGuildGameScores,
   addGuildGameScore
 } from '../util/storage.js';
-import { isStaffMember, isOwnerOrAdmin, isServerOwner, isBotOwner, safeEvaluateMath } from '../agent/tools.js';
-import { getAIConfig } from '../agent/config.js';
+import { isStaffMember, isOwnerOrAdmin, isServerOwner, isBotOwner, safeEvaluateMath, resolveDefaultMemoryScope } from '../agent/tools.js';
+import { getAIConfig, validateExternalBaseURL } from '../agent/config.js';
+import { sanitizeErrorForDiscord } from '../util/log.js';
+
+export { validateExternalBaseURL } from '../agent/config.js';
+export { sanitizeErrorForDiscord } from '../util/log.js';
 import { summarizeMessages, translateText, generateTriviaQuestion, generateRiddle } from '../agent/aiServices.js';
 import {
   resolveGiveaway,
@@ -59,6 +63,27 @@ import {
   formatGuildTime,
   getTimezoneParts
 } from './client.js';
+
+// Benign server-config commands may explicitly allow ManageGuild in addition
+// to the strict owner/administrator check. Destructive commands (restore,
+// nuke, lockdown, unlockall, backup, audit, config) stay isOwnerOrAdmin-only.
+function isOwnerAdminOrManageGuild(member, guild, client = null) {
+  return Boolean(
+    isOwnerOrAdmin(member, guild, client) ||
+    member?.permissions?.has?.(PermissionFlagsBits.ManageGuild)
+  );
+}
+
+function visibleMemoriesForCaller(guildId, member, guild) {
+  const entries = getGuildMemoryEntries(guildId);
+  const staff = isStaffMember(member, guild);
+  const visible = {};
+  for (const [key, entry] of Object.entries(entries)) {
+    if (entry.scope === 'staff' && !staff) continue;
+    visible[key] = entry.value;
+  }
+  return visible;
+}
 
 /**
  * Handle instant prefix commands (! or ?).
@@ -218,27 +243,40 @@ export async function handlePrefixCommand(message, client) {
     return true;
   }
 
-  // 5. !remember / ?remember / !save / ?save <key> <value>
+  // 5. !remember / ?remember / !save / ?save [--staff] <key> <value>
   if (cmd === 'remember' || cmd === 'save') {
-    if (!isOwnerOrAdmin(message.member, message.guild, client)) {
+    if (!isOwnerAdminOrManageGuild(message.member, message.guild, client)) {
       await message.reply({ content: 'Only the Server Owner or an Administrator can save server memories.' });
       return true;
     }
-    const parts = rest.split(/\s+/);
+    let memoryRest = rest;
+    let explicitScope = null;
+    if (memoryRest === '--staff' || memoryRest.startsWith('--staff ')) {
+      explicitScope = 'staff';
+      memoryRest = memoryRest.slice('--staff'.length).trim();
+    } else if (memoryRest.startsWith('staff:')) {
+      explicitScope = 'staff';
+      memoryRest = memoryRest.slice('staff:'.length).trim();
+    } else if (memoryRest.startsWith('--public ')) {
+      explicitScope = 'public';
+      memoryRest = memoryRest.slice('--public'.length).trim();
+    }
+    const parts = memoryRest.split(/\s+/).filter(Boolean);
     if (parts.length < 2) {
-      await message.reply({ content: 'Usage: `!remember <key> <value>` (e.g. `!remember ip play.example.com`)' });
+      await message.reply({ content: 'Usage: `!remember [--staff] <key> <value>` (e.g. `!remember ip play.example.com`)' });
       return true;
     }
     const key = parts[0];
-    const val = rest.slice(key.length).trim();
-    setGuildMemory(message.guild.id, key, val);
-    await message.reply({ content: `Remembered **${key.toLowerCase()}**: "${val}"` });
+    const val = memoryRest.slice(key.length).trim();
+    const scope = explicitScope || resolveDefaultMemoryScope({ channel: message.channel, guild: message.guild });
+    setGuildMemory(message.guild.id, key, val, { scope, channelId: message.channel?.id || undefined });
+    await message.reply({ content: `Remembered **${key.toLowerCase()}**: "${val}"${scope === 'staff' ? ' *(staff-only)*' : ''}` });
     return true;
   }
 
   // 6. !recall / ?recall / !memory / ?memory [key]
   if (cmd === 'recall' || cmd === 'memory') {
-    const memories = getGuildMemories(message.guild.id);
+    const memories = visibleMemoriesForCaller(message.guild.id, message.member, message.guild);
     if (!rest) {
       const keys = Object.keys(memories);
       if (keys.length === 0) {
@@ -265,7 +303,7 @@ export async function handlePrefixCommand(message, client) {
 
   // 7. !memories / ?memories / !listmemories
   if (cmd === 'memories' || cmd === 'listmemories') {
-    const memories = getGuildMemories(message.guild.id);
+    const memories = visibleMemoriesForCaller(message.guild.id, message.member, message.guild);
     const keys = Object.keys(memories);
     if (keys.length === 0) {
       await message.reply({ content: 'No memories saved yet. Add some with `!remember <key> <value>`.' });
@@ -278,7 +316,7 @@ export async function handlePrefixCommand(message, client) {
 
   // 8. !forget / ?forget <key>
   if (cmd === 'forget') {
-    if (!isOwnerOrAdmin(message.member, message.guild, client)) {
+    if (!isOwnerAdminOrManageGuild(message.member, message.guild, client)) {
       await message.reply({ content: 'Only the Server Owner or an Administrator can delete server memories.' });
       return true;
     }
@@ -357,11 +395,43 @@ export async function handlePrefixCommand(message, client) {
     let rawJson = null;
     const attachment = message.attachments?.first?.();
     if (attachment && (attachment.name?.endsWith('.json') || attachment.contentType?.includes('json'))) {
+      let downloadUrl = null;
       try {
-        const res = await fetch(attachment.url);
-        rawJson = await res.text();
+        downloadUrl = new URL(attachment.url);
+      } catch (_) {
+        await message.reply({ content: 'Failed to download attachment: invalid attachment URL.' });
+        return true;
+      }
+      const allowedRestoreHosts = ['cdn.discordapp.com', 'media.discordapp.net'];
+      if (downloadUrl.protocol !== 'https:' || !allowedRestoreHosts.includes(downloadUrl.hostname.toLowerCase())) {
+        await message.reply({ content: 'Refusing to download restore file from an untrusted URL.' });
+        return true;
+      }
+      try {
+        const res = await fetch(attachment.url, { redirect: 'error', signal: AbortSignal.timeout(5000) });
+        if (!res.ok) {
+          throw new Error(`Download failed with status ${res.status}.`);
+        }
+        const contentLength = Number(res.headers?.get?.('content-length'));
+        if (Number.isFinite(contentLength) && contentLength > 1024 * 1024) {
+          throw new Error('Backup file exceeds the 1 MB size limit.');
+        }
+        if (typeof res.arrayBuffer === 'function') {
+          const buffer = await res.arrayBuffer();
+          if (buffer.byteLength > 1024 * 1024) {
+            throw new Error('Backup file exceeds the 1 MB size limit.');
+          }
+          rawJson = new TextDecoder('utf-8').decode(buffer);
+        } else if (typeof res.text === 'function') {
+          rawJson = await res.text();
+          if (rawJson.length > 1024 * 1024) {
+            throw new Error('Backup file exceeds the 1 MB size limit.');
+          }
+        } else {
+          throw new Error('Download failed: empty response body.');
+        }
       } catch (err) {
-        await message.reply({ content: `Failed to download attachment: ${err.message}` });
+        await message.reply({ content: `Failed to download attachment: ${sanitizeErrorForDiscord(err)}` });
         return true;
       }
     } else if (rest) {
@@ -383,7 +453,7 @@ export async function handlePrefixCommand(message, client) {
         content: `**Configuration Restored Successfully**\n- Welcome System: ${parsed.welcome?.enabled ? 'Active' : 'Disabled'}\n- Auto-Role: ${parsed.autorole?.enabled ? 'Active' : 'Disabled'}\n- Reaction Roles: **${rrCount}** message(s)\n- Memories: **${memCount}** fact(s)`
       });
     } catch (err) {
-      await message.reply({ content: `Invalid backup JSON: ${err.message}` });
+      await message.reply({ content: `Invalid backup JSON: ${sanitizeErrorForDiscord(err)}` });
     }
     return true;
   }
@@ -481,6 +551,15 @@ export async function handlePrefixCommand(message, client) {
       return true;
     }
 
+    if (update.baseURL !== undefined) {
+      const urlValidation = await validateExternalBaseURL(update.baseURL);
+      if (!urlValidation.ok) {
+        await message.reply({ content: `Invalid base URL: ${urlValidation.error}` });
+        return true;
+      }
+      update.baseURL = urlValidation.url;
+    }
+
     setGuildAIConfig(message.guild.id, update);
     await message.reply({
       content: `**AI Provider Updated**\n${update.model ? `• Model: \`${update.model}\`\n` : ''}${update.baseURL ? `• Base URL: \`${update.baseURL}\`\n` : ''}${update.apiKey ? `• API Key: \`Updated\`\n` : ''}`
@@ -490,7 +569,7 @@ export async function handlePrefixCommand(message, client) {
 
   // 14. !mode / ?mode <vro|serious|pirate>
   if (cmd === 'mode' || cmd === 'persona') {
-    if (!isOwnerOrAdmin(message.member, message.guild, client)) {
+    if (!isOwnerAdminOrManageGuild(message.member, message.guild, client)) {
       await message.reply({ content: "Only the Server Owner or an Administrator can change Bobby's persona." });
       return true;
     }
@@ -518,8 +597,14 @@ export async function handlePrefixCommand(message, client) {
       }
     }
 
-    if (!targetChannel.isTextBased()) {
+    if (typeof targetChannel.isTextBased === 'function' && !targetChannel.isTextBased()) {
       await message.reply({ content: 'Channel must be a text channel.' });
+      return true;
+    }
+
+    const targetPerms = targetChannel.permissionsFor?.(message.member);
+    if (!targetPerms?.has?.(PermissionFlagsBits.ViewChannel) || !targetPerms?.has?.(PermissionFlagsBits.ReadMessageHistory)) {
+      await message.reply({ content: 'You do not have permission to view and read that channel.' });
       return true;
     }
 
@@ -548,7 +633,7 @@ export async function handlePrefixCommand(message, client) {
 
       await waitMsg.edit({ content: '', embeds: [embed] });
     } catch (err) {
-      await waitMsg.edit({ content: `Failed to summarize: ${err.message}` });
+      await waitMsg.edit({ content: `Failed to summarize: ${sanitizeErrorForDiscord(err)}` });
     }
     return true;
   }
@@ -590,14 +675,14 @@ export async function handlePrefixCommand(message, client) {
 
       await waitMsg.edit({ content: '', embeds: [embed] });
     } catch (err) {
-      await waitMsg.edit({ content: `Translation failed: ${err.message}` });
+      await waitMsg.edit({ content: `Translation failed: ${sanitizeErrorForDiscord(err)}` });
     }
     return true;
   }
 
   // 14c. !modmail <setup #channel | off>
   if (cmd === 'modmail') {
-    if (!isOwnerOrAdmin(message.member, message.guild, client)) {
+    if (!isOwnerAdminOrManageGuild(message.member, message.guild, client)) {
       await message.reply({ content: 'Only the Server Owner or an Administrator can configure modmail.' });
       return true;
     }
@@ -741,7 +826,7 @@ export async function handlePrefixCommand(message, client) {
   // 14g. !suggest / !suggestion <idea>
   if (cmd === 'suggest' || cmd === 'suggestion') {
     if (args[1]?.toLowerCase() === 'channel') {
-      if (!isOwnerOrAdmin(message.member, message.guild, client)) {
+      if (!isOwnerAdminOrManageGuild(message.member, message.guild, client)) {
         await message.reply({ content: 'Only the Server Owner or an Administrator can configure the suggestions channel.' });
         return true;
       }
@@ -940,9 +1025,17 @@ export async function handlePrefixCommand(message, client) {
   // 14k. !close [reason]
   if (cmd === 'close' || cmd === 'closeticket') {
     const activeTickets = getGuildTickets(message.guild.id).active || {};
-    const isTicket = activeTickets[message.channel.id];
-    if (!isTicket && !message.channel.name.startsWith('ticket-')) {
-      await message.reply({ content: 'This command can only be used inside an active ticket channel.' });
+    const ticket = activeTickets[message.channel.id];
+    const callerIsStaff = isStaffMember(message.member, message.guild);
+    if (!ticket) {
+      // Non-staff callers may not rely on the channel name alone; staff may
+      // close a legacy ticket-* channel that is missing from the registry.
+      if (!callerIsStaff || !message.channel.name?.startsWith('ticket-')) {
+        await message.reply({ content: 'This command can only be used inside an active ticket channel.' });
+        return true;
+      }
+    } else if (!callerIsStaff && ticket.userId !== message.author.id) {
+      await message.reply({ content: 'Only the ticket creator or staff can close this ticket.' });
       return true;
     }
 
@@ -959,9 +1052,15 @@ export async function handlePrefixCommand(message, client) {
   // 14l. !transcript
   if (cmd === 'transcript') {
     const activeTickets = getGuildTickets(message.guild.id).active || {};
-    const isTicket = activeTickets[message.channel.id];
-    if (!isTicket && !message.channel.name.startsWith('ticket-')) {
-      await message.reply({ content: 'This command can only be used inside a ticket channel.' });
+    const ticket = activeTickets[message.channel.id];
+    const callerIsStaff = isStaffMember(message.member, message.guild);
+    if (!ticket) {
+      if (!callerIsStaff || !message.channel.name?.startsWith('ticket-')) {
+        await message.reply({ content: 'This command can only be used inside a ticket channel.' });
+        return true;
+      }
+    } else if (!callerIsStaff && ticket.userId !== message.author.id) {
+      await message.reply({ content: 'Only the ticket creator or staff can view this ticket transcript.' });
       return true;
     }
 
@@ -1059,12 +1158,12 @@ export async function handlePrefixCommand(message, client) {
 
   // 14o. !starboard [setup #channel [threshold] | off]
   if (cmd === 'starboard') {
-    if (!isOwnerOrAdmin(message.member, message.guild, client)) {
+    if (!isOwnerAdminOrManageGuild(message.member, message.guild, client)) {
       await message.reply({ content: 'Only the Server Owner or an Administrator can view or configure the starboard.' });
       return true;
     }
     if (args[1]?.toLowerCase() === 'setup') {
-      if (!isOwnerOrAdmin(message.member, message.guild, client)) {
+      if (!isOwnerAdminOrManageGuild(message.member, message.guild, client)) {
         await message.reply({ content: 'Only the Server Owner or an Administrator can configure the starboard.' });
         return true;
       }
@@ -1080,7 +1179,7 @@ export async function handlePrefixCommand(message, client) {
     }
 
     if (args[1]?.toLowerCase() === 'off' || args[1]?.toLowerCase() === 'disable') {
-      if (!isOwnerOrAdmin(message.member, message.guild, client)) {
+      if (!isOwnerAdminOrManageGuild(message.member, message.guild, client)) {
         await message.reply({ content: 'Only the Server Owner or an Administrator can disable the starboard.' });
         return true;
       }
@@ -1122,7 +1221,7 @@ export async function handlePrefixCommand(message, client) {
     }
 
     if (sub === 'set') {
-      if (!isOwnerOrAdmin(message.member, message.guild, client)) {
+      if (!isOwnerAdminOrManageGuild(message.member, message.guild, client)) {
         await message.reply({ content: 'Only the Server Owner or an Administrator can configure random chatter.' });
         return true;
       }
@@ -1222,7 +1321,7 @@ export async function handlePrefixCommand(message, client) {
     }
 
     if (sub === 'off' || sub === 'cancel' || sub === 'disable') {
-      if (!isOwnerOrAdmin(message.member, message.guild, client)) {
+      if (!isOwnerAdminOrManageGuild(message.member, message.guild, client)) {
         await message.reply({ content: 'Only the Server Owner or an Administrator can disable random chatter.' });
         return true;
       }
@@ -1234,7 +1333,7 @@ export async function handlePrefixCommand(message, client) {
     }
 
     if (sub === 'trigger' || sub === 'now') {
-      if (!isOwnerOrAdmin(message.member, message.guild, client)) {
+      if (!isOwnerAdminOrManageGuild(message.member, message.guild, client)) {
         await message.reply({ content: 'Only the Server Owner or an Administrator can trigger random chatter.' });
         return true;
       }
@@ -1274,7 +1373,7 @@ export async function handlePrefixCommand(message, client) {
     }
 
     if (sub === 'set') {
-      if (!isOwnerOrAdmin(message.member, message.guild, client)) {
+      if (!isOwnerAdminOrManageGuild(message.member, message.guild, client)) {
         await message.reply({ content: 'Only the Server Owner or an Administrator can change the server timezone.' });
         return true;
       }
@@ -1297,7 +1396,7 @@ export async function handlePrefixCommand(message, client) {
     }
 
     if (sub === 'reset' || sub === 'clear') {
-      if (!isOwnerOrAdmin(message.member, message.guild, client)) {
+      if (!isOwnerAdminOrManageGuild(message.member, message.guild, client)) {
         await message.reply({ content: 'Only the Server Owner or an Administrator can reset the server timezone.' });
         return true;
       }
@@ -1355,7 +1454,7 @@ export async function handlePrefixCommand(message, client) {
     }
 
     if (sub === 'off' || sub === 'disable' || sub === 'clear') {
-      if (!isOwnerOrAdmin(message.member, message.guild, client)) {
+      if (!isOwnerAdminOrManageGuild(message.member, message.guild, client)) {
       await message.reply({ content: 'Only the Server Owner or an Administrator can configure the auto-response channel.' });
       return true;
     }
@@ -1365,7 +1464,7 @@ export async function handlePrefixCommand(message, client) {
     }
 
     // Set auto-response channel
-    if (!isOwnerOrAdmin(message.member, message.guild, client)) {
+    if (!isOwnerAdminOrManageGuild(message.member, message.guild, client)) {
       await message.reply({ content: 'Only the Server Owner or an Administrator can configure the auto-response channel.' });
       return true;
     }
@@ -2026,6 +2125,14 @@ export async function handlePrefixCommand(message, client) {
   // 40. !warnings <@member>
   if (cmd === 'warnings' || cmd === 'warns') {
     const target = message.mentions.members?.first() || message.member;
+    const isSelfTarget = target.id === message.author.id || target.id === message.member?.id;
+    const canViewOtherWarnings =
+      isStaffMember(message.member, message.guild) ||
+      message.member?.permissions?.has?.(PermissionFlagsBits.ModerateMembers);
+    if (!isSelfTarget && !canViewOtherWarnings) {
+      await message.reply({ content: 'You can only view your own warnings. Viewing other members\' warnings requires staff permissions.' });
+      return true;
+    }
     const warns = getGuildWarnings(message.guild.id, target.id);
     if (warns.length === 0) {
       await message.reply({ content: `${target.displayName} has zero warnings.` });

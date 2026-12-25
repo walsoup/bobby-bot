@@ -13,6 +13,7 @@ data/*.json
 
 # Builds & deployment archives
 *.zip
+bobby-bot.zip
 dist/
 build/
 
