@@ -1,6 +1,7 @@
 import {
   ChannelType,
   OverwriteType,
+  PermissionFlagsBits,
   PermissionsBitField,
   AutoModerationRuleEventType,
   AutoModerationRuleTriggerType,
@@ -11,7 +12,9 @@ import { opQueue } from './queue.js';
 import { namesToBitfield, validatePermissions } from './permissions.js';
 import { stringToChannelType, channelTypeToString } from './snapshot.js';
 import { auditLog } from '../util/log.js';
+import { fetchRemoteFile } from '../util/network.js';
 
+const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
 
 /**
  * Check if the guild can accept a new channel (limit 500)
@@ -74,6 +77,26 @@ async function checkRoleHierarchy(guild, targetRoleId) {
   return targetRole;
 }
 
+function roleHasAdministrator(role) {
+  if (!role?.permissions) return false;
+  try {
+    if (typeof role.permissions.has === 'function') {
+      return role.permissions.has(PermissionFlagsBits.Administrator);
+    }
+  } catch (_) {}
+  try {
+    return new PermissionsBitField(role.permissions).has(PermissionFlagsBits.Administrator);
+  } catch (_) {
+    return false;
+  }
+}
+
+function assertRoleDoesNotHaveAdministrator(role) {
+  if (roleHasAdministrator(role)) {
+    throw new Error(`Cannot assign, modify, or delete a role with Administrator permission ("${role.name}").`);
+  }
+}
+
 /**
  * Smart resolver for role ID or role name to Discord snowflake.
  */
@@ -85,8 +108,9 @@ export async function resolveRoleId(guild, roleIdentifier) {
     return guild.id;
   }
 
-  if (/^\d{17,20}$/.test(cleaned)) {
-    return cleaned;
+  const idMatch = cleaned.match(/^(?:<@&)?(\d{17,20})>?$/);
+  if (idMatch) {
+    return idMatch[1];
   }
 
   const roles = await guild.roles.fetch();
@@ -589,6 +613,10 @@ export async function editRoleOp(args) {
       const guild = await getGuild();
       const resolvedRoleId = await resolveRoleId(guild, role_id);
       const role = await checkRoleHierarchy(guild, resolvedRoleId);
+      assertRoleDoesNotHaveAdministrator(role);
+      if (Array.isArray(permissions) && permissions.includes('Administrator')) {
+        throw new Error('Cannot grant Administrator permission to any role.');
+      }
 
       const editData = {};
       if (name !== undefined && role.id !== guild.id) editData.name = name; // Can't rename @everyone
@@ -628,6 +656,7 @@ export async function deleteRoleOp(args) {
       }
 
       const role = await checkRoleHierarchy(guild, resolvedRoleId);
+      assertRoleDoesNotHaveAdministrator(role);
       const roleName = role.name;
       await role.delete();
 
@@ -744,9 +773,9 @@ export async function editGuildOp(args) {
       const guild = await getGuild();
       const editData = {};
       if (name !== undefined) editData.name = name;
-      if (icon !== undefined) editData.icon = icon;
-      if (banner !== undefined) editData.banner = banner;
-      if (splash !== undefined) editData.splash = splash;
+      if (icon !== undefined) editData.icon = icon ? await fetchRemoteFile(icon, { maxBytes: MAX_IMAGE_BYTES }) : icon;
+      if (banner !== undefined) editData.banner = banner ? await fetchRemoteFile(banner, { maxBytes: MAX_IMAGE_BYTES }) : banner;
+      if (splash !== undefined) editData.splash = splash ? await fetchRemoteFile(splash, { maxBytes: MAX_IMAGE_BYTES }) : splash;
       if (description !== undefined) editData.description = description;
       if (vanity_code !== undefined) editData.vanityURLCode = vanity_code;
       if (system_channel_id !== undefined) editData.systemChannel = system_channel_id ? await resolveChannelId(guild, system_channel_id) : null;
@@ -1245,6 +1274,10 @@ export async function batchEditRolesOp(args, context = {}) {
         });
 
         if (!role) continue;
+        if (roleHasAdministrator(role) || (Array.isArray(rDef.permissions) && rDef.permissions.includes('Administrator'))) {
+          updatedRoles.push({ id: rDef.role_id, error: 'Cannot assign, modify, or delete a role with Administrator permission.', status: 'failed' });
+          continue;
+        }
 
         const editData = {};
         if (rDef.name !== undefined && role.id !== guild.id) editData.name = rDef.name;
@@ -1310,6 +1343,10 @@ export async function batchDeleteRolesOp(args, context = {}) {
         });
 
         if (!role) continue;
+        if (roleHasAdministrator(role)) {
+          deletedRoles.push({ id, error: 'Cannot assign, modify, or delete a role with Administrator permission.', status: 'failed' });
+          continue;
+        }
 
         const name = role.name;
         await role.delete();
@@ -1786,6 +1823,7 @@ export async function assignMemberRoleOp(args) {
 
       const resolvedRoleId = await resolveRoleId(guild, role_id);
       const role = await checkRoleHierarchy(guild, resolvedRoleId);
+      assertRoleDoesNotHaveAdministrator(role);
       await checkMemberHierarchy(guild, member);
 
       await member.roles.add(role, reason || undefined);
@@ -1820,6 +1858,7 @@ export async function removeMemberRoleOp(args) {
 
       const resolvedRoleId = await resolveRoleId(guild, role_id);
       const role = await checkRoleHierarchy(guild, resolvedRoleId);
+      assertRoleDoesNotHaveAdministrator(role);
       await checkMemberHierarchy(guild, member);
 
       await member.roles.remove(role, reason || undefined);
@@ -2169,7 +2208,7 @@ export async function deleteMessageOp(args) {
 }
 
 export async function purgeMessagesOp(args) {
-  const { channel_id, count = 10, filter_user_id, bot_only, reason } = args;
+  const { channel_id, count = 10, filter_user_id, bot_only } = args;
 
   try {
     const result = await opQueue.enqueue(async () => {
@@ -2292,6 +2331,7 @@ export async function createEmojiOp(args) {
   const { name, image, roles = [], reason } = args;
 
   try {
+    const imageData = await fetchRemoteFile(image, { maxBytes: 256 * 1024 });
     const result = await opQueue.enqueue(async () => {
       const guild = await getGuild();
       const resolvedRoleIds = [];
@@ -2300,7 +2340,7 @@ export async function createEmojiOp(args) {
       }
 
       const emoji = await guild.emojis.create({
-        attachment: image,
+        attachment: imageData,
         name,
         roles: resolvedRoleIds.length > 0 ? resolvedRoleIds : undefined,
         reason: reason || undefined
@@ -2422,10 +2462,12 @@ export async function createStickerOp(args) {
   const { name, file, tags, description, reason } = args;
 
   try {
+    const fileData = await fetchRemoteFile(file);
+    const fileName = file.startsWith('data:') ? 'sticker.png' : new URL(file).pathname.split('/').pop() || 'sticker.png';
     const result = await opQueue.enqueue(async () => {
       const guild = await getGuild();
       const sticker = await guild.stickers.create({
-        file,
+        file: { attachment: fileData, name: fileName },
         name,
         tags,
         description: description || undefined,
@@ -2552,6 +2594,7 @@ export async function createSoundboardSoundOp(args) {
   const { name, sound, volume, emoji_name, emoji_id, reason } = args;
 
   try {
+    const soundData = await fetchRemoteFile(sound);
     const result = await opQueue.enqueue(async () => {
       const guild = await getGuild();
       if (!guild.soundboardSounds) {
@@ -2559,7 +2602,7 @@ export async function createSoundboardSoundOp(args) {
       }
 
       const created = await guild.soundboardSounds.create({
-        sound,
+        file: soundData,
         name,
         volume: volume !== undefined ? volume : undefined,
         emojiName: emoji_name || undefined,
@@ -2939,6 +2982,7 @@ export async function createWebhookOp(args) {
   const { channel_id, name, avatar, reason } = args;
 
   try {
+    const avatarData = avatar ? await fetchRemoteFile(avatar, { maxBytes: MAX_IMAGE_BYTES }) : undefined;
     const result = await opQueue.enqueue(async () => {
       const guild = await getGuild();
       const resolvedChannelId = await resolveChannelId(guild, channel_id);
@@ -2949,7 +2993,7 @@ export async function createWebhookOp(args) {
 
       const webhook = await channel.createWebhook({
         name,
-        avatar: avatar || undefined,
+        avatar: avatarData,
         reason: reason || undefined
       });
 
@@ -2972,6 +3016,7 @@ export async function editWebhookOp(args) {
   const { webhook_id, name, avatar, channel_id, reason } = args;
 
   try {
+    const avatarData = avatar ? await fetchRemoteFile(avatar, { maxBytes: MAX_IMAGE_BYTES }) : avatar;
     const result = await opQueue.enqueue(async () => {
       const guild = await getGuild();
       const resolvedWebhookId = await resolveWebhookId(guild, webhook_id);
@@ -2983,7 +3028,7 @@ export async function editWebhookOp(args) {
 
       const editData = {};
       if (name !== undefined) editData.name = name;
-      if (avatar !== undefined) editData.avatar = avatar;
+      if (avatar !== undefined) editData.avatar = avatarData;
       if (channel_id !== undefined) editData.channel = await resolveChannelId(guild, channel_id);
       if (reason) editData.reason = reason;
 

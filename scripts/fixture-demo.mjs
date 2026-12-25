@@ -1,24 +1,9 @@
-import fs from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import '../test/setup.js';
 import { PermissionsBitField, PermissionFlagsBits } from 'discord.js';
 import { handlePrefixCommand } from '../src/discord/commands.js';
 import { isImmune } from '../src/discord/moderator.js';
 import { getToolsForMember, assertMemberToolAccess } from '../src/agent/tools.js';
-import { addGuildWarning, getGuildWarnings, clearGuildWarnings } from '../src/util/storage.js';
-
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const SETTINGS_FILE = path.resolve(__dirname, '../data/settings.json');
-const settingsBackup = fs.existsSync(SETTINGS_FILE) ? fs.readFileSync(SETTINGS_FILE, 'utf8') : null;
-process.on('exit', () => {
-  try {
-    if (settingsBackup === null) {
-      if (fs.existsSync(SETTINGS_FILE)) fs.unlinkSync(SETTINGS_FILE);
-    } else {
-      fs.writeFileSync(SETTINGS_FILE, settingsBackup, 'utf8');
-    }
-  } catch { /* best effort restore */ }
-});
+import { addGuildWarning, getGuildWarnings, clearGuildWarnings, closeStorage } from '../src/util/storage.js';
 
 function mockMember({ id = '200000000000000001', displayName = 'TestUser', perms = [] } = {}) {
   const bitfield = new PermissionsBitField(perms.map((p) => PermissionFlagsBits[p]));
@@ -108,3 +93,4 @@ addGuildWarning(gid, mid, { reason: 'Inappropriate language', moderatorId: 'mod_
 const warns = getGuildWarnings(gid, mid);
 line(`warnings: stored=${warns.length} latest="${warns[warns.length - 1].reason}"`);
 line(`warnings: cleared=${clearGuildWarnings(gid, mid)}`);
+closeStorage();

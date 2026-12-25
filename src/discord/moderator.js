@@ -1,15 +1,24 @@
-import { Events, PermissionFlagsBits, EmbedBuilder } from 'discord.js';
+import { Events, MessageFlags, PermissionFlagsBits } from 'discord.js';
 import { runDiscordAgent } from '../agent/loop.js';
 import { isStaffMember } from '../agent/tools.js';
+import { sanitizePromptValue } from '../agent/systemPrompt.js';
 import { handlePrefixCommand } from './commands.js';
-import { log } from '../util/log.js';
-import { getGuildConfig, getGuildAutoChatChannel } from '../util/storage.js';
-import { triageModmail } from '../agent/aiServices.js';
+import { log, sanitizeErrorForDiscord } from '../util/log.js';
+
+export { sanitizeErrorForDiscord } from '../util/log.js';
+import { getGuildAutoChatChannel } from '../util/storage.js';
+import { neutralizePromptTags } from '../util/prompt.js';
+import { takeCooldown } from '../util/cooldown.js';
+import { recordModAction } from './modlog.js';
+import { handleDirectMessage } from './modmail.js';
 
 // Anti-spam in-memory tracker: userId -> [timestamp1, ...]
 const userMessageMap = new Map();
 const SPAM_WINDOW_MS = 3000;
 const SPAM_MAX_MESSAGES = 10;
+
+// AI replies per regular member (staff are not limited)
+const CHAT_LIMIT = { limit: 8, windowMs: 60_000 };
 
 // Per-channel execution lock so concurrent triggers serialize cleanly
 const channelLocks = new Map();
@@ -66,13 +75,20 @@ async function handleAutoModeration(message) {
   if (totalMentions >= 5 || message.mentions.everyone) {
     try {
       if (canDelete) await message.delete().catch(() => null);
-      if (canTimeout && member.moderatable) {
-        await member.timeout(5 * 60 * 1000, 'Auto-Mod: Mass mentions detected').catch(() => null);
-      }
+      const timedOut = canTimeout && member.moderatable &&
+        (await member.timeout(5 * 60 * 1000, 'Auto-Mod: Mass mentions detected').then(() => true, () => false));
       await message.channel.send({
-        content: `🛡️ ${author}, mass mentions are not allowed. (Timed out for 5 minutes)`,
+        content: `🛡️ ${author}, mass mentions are not allowed.${timedOut ? ' (Timed out for 5 minutes)' : ''}`,
         allowedMentions: { parse: [], users: [author.id] }
       }).catch(() => null);
+      await recordModAction(guild, {
+        action: timedOut ? 'Timeout' : 'Delete message',
+        moderator: guild.client?.user,
+        target: member,
+        reason: 'Mass mentions',
+        details: timedOut ? '5 minutes' : null,
+        via: 'Auto-mod'
+      });
       log.warn('automod', `mass-mentions ${author.username} (${author.id}) in #${message.channel.name}`);
       return true;
     } catch (_) {}
@@ -89,13 +105,20 @@ async function handleAutoModeration(message) {
     userMessageMap.delete(author.id);
     try {
       if (canDelete) await message.delete().catch(() => null);
-      if (canTimeout && member.moderatable) {
-        await member.timeout(60 * 1000, 'Auto-Mod: Rapid message spam').catch(() => null);
-      }
+      const timedOut = canTimeout && member.moderatable &&
+        (await member.timeout(60 * 1000, 'Auto-Mod: Rapid message spam').then(() => true, () => false));
       await message.channel.send({
-        content: `⚠️ ${author}, slow down vro! Timed out for 1 minute for spamming.`,
+        content: `⚠️ ${author}, slow down vro!${timedOut ? ' Timed out for 1 minute for spamming.' : ''}`,
         allowedMentions: { parse: [], users: [author.id] }
       }).catch(() => null);
+      await recordModAction(guild, {
+        action: timedOut ? 'Timeout' : 'Delete message',
+        moderator: guild.client?.user,
+        target: member,
+        reason: 'Message spam',
+        details: timedOut ? '1 minute' : null,
+        via: 'Auto-mod'
+      });
       log.warn('automod', `spam-flood ${author.username} (${author.id}) in #${message.channel.name}`);
       return true;
     } catch (_) {}
@@ -257,6 +280,20 @@ export async function handleBotInteraction(message, client, overrideContent = nu
     return;
   }
 
+  const isStaff = isStaffMember(member, guild);
+  if (!isStaff) {
+    const cooldown = takeCooldown(`chat:${guild.id}`, author.id, CHAT_LIMIT);
+    if (!cooldown.ok) {
+      if (cooldown.firstBlock) {
+        await message.reply({
+          content: `Slow down vro, give me ${cooldown.waitSeconds}s.`,
+          allowedMentions: { parse: [], repliedUser: true }
+        }).catch(() => null);
+      }
+      return;
+    }
+  }
+
   await withChannelLock(channel.id, async () => {
     await channel.sendTyping().catch(() => null);
     const typingInterval = setInterval(() => {
@@ -264,7 +301,6 @@ export async function handleBotInteraction(message, client, overrideContent = nu
     }, 7000);
 
     try {
-      const isStaff = isStaffMember(member, guild);
       const startedAt = Date.now();
       log.info(
         'chat',
@@ -276,12 +312,16 @@ export async function handleBotInteraction(message, client, overrideContent = nu
         ? `${member.displayName} (${author.username}, id:${author.id})`
         : `${member.displayName} (${author.username})`;
 
-      const userPrompt = recentLines.length > 0
-        ? `Recent ${recentLines.length} messages in #${channel.name}:\n${recentLines.join('\n')}\n\n${callerTag}: ${cleanContent}`
-        : `${callerTag}: ${cleanContent}`;
+      const safeChannelName = sanitizePromptValue(channel.name || 'unknown');
+      const safeCallerLabel = sanitizePromptValue(callerTag, 120).replace(/"/g, '');
+      const historyBlock = recentLines.length > 0
+        ? `<untrusted_channel_history>\nRecent ${recentLines.length} messages in #${safeChannelName}:\n${recentLines.map((line) => neutralizePromptTags(line)).join('\n')}\n</untrusted_channel_history>`
+        : '';
+      const currentRequest = `<current_user_request caller="${safeCallerLabel}">\n${neutralizePromptTags(`${callerTag}: ${cleanContent}`)}\n</current_user_request>`;
 
       const replyText = await runDiscordAgent({
-        userMessage: userPrompt,
+        userMessage: currentRequest,
+        contextBlock: historyBlock,
         sessionKey: `${guild.id}:${channel.id}:${isStaff ? `staff:${member.id}` : 'public'}`,
         member,
         guild,
@@ -293,11 +333,13 @@ export async function handleBotInteraction(message, client, overrideContent = nu
         if (i === 0) {
           await message.reply({
             content: chunks[i],
+            flags: MessageFlags.SuppressEmbeds,
             allowedMentions: { parse: [], repliedUser: true }
           });
         } else {
           await channel.send({
             content: chunks[i],
+            flags: MessageFlags.SuppressEmbeds,
             allowedMentions: { parse: [] }
           });
         }
@@ -306,7 +348,7 @@ export async function handleBotInteraction(message, client, overrideContent = nu
     } catch (err) {
       log.error('chat', `interaction failed for ${author.username} in #${channel.name}: ${err.message || err}`);
       await message.reply({
-        content: `Hit a snag vro: ${err.message?.slice(0, 200) || 'unknown error'}`,
+        content: `Hit a snag vro: ${sanitizeErrorForDiscord(err)}`,
         allowedMentions: { parse: [], repliedUser: true }
       }).catch(() => null);
     } finally {
@@ -329,79 +371,6 @@ async function isTriggeredByMessage(message, client) {
 }
 
 /**
- * Handle incoming user Direct Messages (DMs) for Modmail.
- */
-async function handleDirectMessageModmail(message, client) {
-  const author = message.author;
-  if (!author || author.bot) return;
-
-  const mutualGuilds = [];
-  for (const [, guild] of client.guilds.cache) {
-    const cfg = getGuildConfig(guild.id);
-    if (cfg?.modmail?.enabled && cfg?.modmail?.channelId) {
-      const isMember = await guild.members.fetch(author.id).catch(() => null);
-      if (isMember) {
-        mutualGuilds.push({ guild, channelId: cfg.modmail.channelId });
-      }
-    }
-  }
-
-  if (mutualGuilds.length === 0) {
-    await message.reply({
-      content: 'I received your DM, but modmail is not enabled on any mutual server.'
-    }).catch(() => null);
-    return;
-  }
-
-  const text = message.content || (message.attachments.size > 0 ? `[Attachment: ${message.attachments.first()?.url}]` : '');
-  if (!text) return;
-
-  for (const { guild, channelId } of mutualGuilds) {
-    try {
-      const staffChannel = await guild.channels.fetch(channelId).catch(() => null);
-      if (!staffChannel || !staffChannel.isTextBased()) continue;
-
-      const triage = await triageModmail({
-        userMessage: text,
-        username: author.username,
-        userId: author.id,
-        guildName: guild.name,
-        guildId: guild.id
-      });
-
-      const colorMap = {
-        Low: '#57F287',
-        Medium: '#FEE75C',
-        High: '#ED4245',
-        Urgent: '#EB459E'
-      };
-
-      const embed = new EmbedBuilder()
-        .setColor(colorMap[triage.severity] || '#5865F2')
-        .setTitle(`Modmail from @${author.username}`)
-        .setThumbnail(author.displayAvatarURL({ dynamic: true }))
-        .addFields(
-          { name: 'User ID', value: author.id, inline: true },
-          { name: 'Severity', value: triage.severity, inline: true },
-          { name: 'Category', value: triage.category, inline: true },
-          { name: 'AI Triage Summary', value: triage.summary, inline: false },
-          { name: 'Recommended Action', value: triage.recommendedAction, inline: false },
-          { name: 'Message Content', value: text.slice(0, 1024), inline: false }
-        )
-        .setFooter({ text: `Reply with: !reply ${author.id} <your message>` })
-        .setTimestamp();
-
-      await staffChannel.send({ embeds: [embed] });
-      await message.reply({
-        content: `Your message has been delivered to the **${guild.name}** team. Someone will review it shortly.`
-      }).catch(() => null);
-    } catch (err) {
-      console.error('[Modmail Forwarding Error]', err.message);
-    }
-  }
-}
-
-/**
  * Attach auto-moderation and @Bobby listeners to the Discord client.
  */
 export function setupModeratorAndChat(client) {
@@ -412,7 +381,7 @@ export function setupModeratorAndChat(client) {
 
     // Handle Direct Messages for Modmail
     if (!message.guild) {
-      await handleDirectMessageModmail(message, client);
+      await handleDirectMessage(message, client);
       return;
     }
 

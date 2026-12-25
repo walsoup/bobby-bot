@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { PermissionFlagsBits } from 'discord.js';
 import { guildScope } from '../discord/client.js';
 import {
@@ -9,42 +10,14 @@ import {
 } from './tools.js';
 import { buildSystemPrompt } from './systemPrompt.js';
 import { getOpenAIClient, getAIConfig } from './config.js';
-import { resolveMemberId } from '../discord/ops.js';
+import { resolveMemberId, resolveRoleId } from '../discord/ops.js';
+import { confirmToolCalls } from '../discord/confirm.js';
+import { recordToolAction } from '../discord/modlog.js';
+import { getPastTurns, saveTurn, shrinkCurrentTurn } from './history.js';
+import { createToolSelection } from './toolGroups.js';
+import { neutralizePromptTags } from '../util/prompt.js';
 import { getSnapshot } from '../discord/snapshot.js';
 import { log } from '../util/log.js';
-
-// Rolling per-channel+caller conversation store with TTL cleanup
-const conversations = new Map();
-const MAX_HISTORY_MESSAGES = 16;
-const CONVERSATION_TTL_MS = 30 * 60 * 1000;
-
-function pruneStaleConversations() {
-  const now = Date.now();
-  for (const [key, entry] of conversations.entries()) {
-    if (now - entry.updatedAt > CONVERSATION_TTL_MS) {
-      conversations.delete(key);
-    }
-  }
-}
-
-export function getConversation(sessionKey) {
-  pruneStaleConversations();
-  if (!conversations.has(sessionKey)) {
-    conversations.set(sessionKey, { messages: [], updatedAt: Date.now() });
-  }
-  const entry = conversations.get(sessionKey);
-  entry.updatedAt = Date.now();
-  return entry.messages;
-}
-
-function trimHistory(messages) {
-  while (messages.length > MAX_HISTORY_MESSAGES) {
-    messages.shift();
-  }
-  while (messages.length > 0 && messages[0].role === 'tool') {
-    messages.shift();
-  }
-}
 
 function truncateString(str, max = 4000) {
   if (!str || str.length <= max) return str;
@@ -183,34 +156,51 @@ function checkPermissionListSubset(member, permNames = []) {
 
 async function resolveRoleObject(guild, roleIdentifier) {
   if (!roleIdentifier || !guild?.roles) return null;
-  const cleaned = String(roleIdentifier).trim();
-  if (cleaned === '@everyone' || cleaned === guild.id) {
-    return guild.roles.fetch(guild.id).catch(() => null);
-  }
-  if (/^\d{17,20}$/.test(cleaned)) {
-    return guild.roles.fetch(cleaned).catch(() => null);
-  }
-  const roles = await guild.roles.fetch().catch(() => null);
-  if (!roles) return null;
-  const target = cleaned.replace(/^@/, '').toLowerCase();
-  return roles.find((r) => r.name.toLowerCase() === target || r.name.toLowerCase() === cleaned.toLowerCase()) || null;
+  // Same resolver the tools use, so a check can never look at a different role.
+  const roleId = await resolveRoleId(guild, roleIdentifier).catch(() => null);
+  return roleId ? guild.roles.fetch(roleId).catch(() => null) : null;
 }
 
-async function checkCallerCanViewChannel(member, guild, channelIdentifier) {
-  if (!channelIdentifier || !guild?.channels) return { ok: true };
-  const channels = await guild.channels.fetch().catch(() => null);
-  if (!channels) return { ok: true };
-  const cleaned = String(channelIdentifier).trim().replace(/^#/, '').toLowerCase();
-  const ch = channels.find(
-    (c) => c && (String(c.id) === String(channelIdentifier).trim() || c.name.toLowerCase() === cleaned)
-  );
-  if (ch && ch.permissionsFor) {
+export async function checkCallerCanViewChannel(member, guild, channelIdentifier, options = {}) {
+  const failClosed = { ok: false, error: 'Target channel could not be verified or accessed.' };
+  try {
+    if (!channelIdentifier || !guild?.channels) return failClosed;
+    const channels = await guild.channels.fetch().catch(() => null);
+    if (!channels) return failClosed;
+    const channelIdText = String(channelIdentifier).trim();
+    const cleaned = channelIdText.replace(/^#/, '').toLowerCase();
+    const findInCollection = (collection) => {
+      if (!collection) return null;
+      if (typeof collection.find === 'function') {
+        return collection.find(
+          (c) => c && (String(c.id) === channelIdText || String(c.name || '').toLowerCase() === cleaned)
+        );
+      }
+      if (typeof collection.get === 'function') {
+        const byId = collection.get(channelIdText);
+        if (byId) return byId;
+      }
+      return null;
+    };
+    let ch = findInCollection(channels);
+    if (!ch && typeof guild.channels.fetch === 'function' && /^\d{17,20}$/.test(channelIdText)) {
+      ch = await guild.channels.fetch(channelIdText).catch(() => null);
+    }
+    if (!ch) return failClosed;
+    if (!ch.permissionsFor) return failClosed;
+
     const permsInChannel = ch.permissionsFor(member);
-    if (!permsInChannel || !permsInChannel.has(PermissionFlagsBits.ViewChannel)) {
+    if (!permsInChannel || typeof permsInChannel.has !== 'function') return failClosed;
+    if (!permsInChannel.has(PermissionFlagsBits.ViewChannel)) {
       return { ok: false, error: `You lack permission to view #${ch.name} on this server.` };
     }
+    if (options.requireHistory && !permsInChannel.has(PermissionFlagsBits.ReadMessageHistory)) {
+      return { ok: false, error: `You lack permission to view #${ch.name} on this server.` };
+    }
+    return { ok: true };
+  } catch (_) {
+    return failClosed;
   }
-  return { ok: true };
 }
 
 /**
@@ -230,7 +220,7 @@ export async function assertTargetScopeForCaller(member, guild, toolName, args =
     args.user_id ? 'user_id' :
     null;
 
-  if (memberTargetField && ['timeout_member', 'kick_member', 'ban_member', 'set_member_nickname', 'assign_member_role', 'remove_member_role'].includes(toolName)) {
+  if (memberTargetField && ['warn_member', 'timeout_member', 'kick_member', 'ban_member', 'set_member_nickname', 'assign_member_role', 'remove_member_role'].includes(toolName)) {
     const resolvedId = await resolveMemberId(guild, args[memberTargetField]).catch(() => null);
     if (resolvedId) {
       const targetMember = await guild.members.fetch(resolvedId).catch(() => null);
@@ -272,7 +262,7 @@ export async function assertTargetScopeForCaller(member, guild, toolName, args =
     }
     // Caller must possess all permissions already on a role before assigning it
     if (role.permissions) {
-      const missingBit = member.permissions ? role.permissions.missing(member.permissions) : ['Administrator'];
+      const missingBit = member.permissions ? member.permissions.missing(role.permissions) : ['Administrator'];
       if (missingBit.length > 0) {
         return {
           ok: false,
@@ -286,6 +276,24 @@ export async function assertTargetScopeForCaller(member, guild, toolName, args =
   if (['assign_member_role', 'remove_member_role', 'edit_role', 'delete_role'].includes(toolName) && args.role_id) {
     const rc = await checkTargetRole(args.role_id);
     if (!rc.ok) return rc;
+  }
+
+  // Reaction roles, role menus and auto-role hand a role to other people, so
+  // setting one up needs the same rights as assigning it.
+  const selfAssignRoles = {
+    add_reaction_role: [args.role],
+    batch_add_reaction_roles: (args.mappings || []).map((m) => m?.role),
+    create_role_menu: (args.options || []).map((o) => o?.role),
+    configure_autorole: args.enabled === false ? [] : [args.role]
+  }[toolName];
+  if (selfAssignRoles) {
+    if (!member.permissions?.has(PermissionFlagsBits.ManageRoles)) {
+      return { ok: false, error: "You lack the 'ManageRoles' permission on this server." };
+    }
+    for (const role of selfAssignRoles.filter(Boolean)) {
+      const rc = await checkTargetRole(role);
+      if (!rc.ok) return rc;
+    }
   }
 
   if (toolName === 'batch_delete_roles' && Array.isArray(args.role_ids)) {
@@ -312,6 +320,13 @@ export async function assertTargetScopeForCaller(member, guild, toolName, args =
   if (toolName === 'batch_create_roles' && Array.isArray(args.roles)) {
     for (const r of args.roles) {
       const pc = checkPermissionListSubset(member, r.permissions);
+      if (!pc.ok) return pc;
+    }
+  }
+
+  if (toolName === 'batch_create_structure' && Array.isArray(args.roles)) {
+    for (const r of args.roles) {
+      const pc = checkPermissionListSubset(member, r.permissions || []);
       if (!pc.ok) return pc;
     }
   }
@@ -354,8 +369,11 @@ export async function assertTargetScopeForCaller(member, guild, toolName, args =
     }
   }
 
+  const HISTORY_READING_TOOLS = new Set(['get_channel_messages', 'summarize_channel', 'translate_message', 'read_channel_history']);
   for (const chIdent of channelTargets) {
-    const vc = await checkCallerCanViewChannel(member, guild, chIdent);
+    const vc = await checkCallerCanViewChannel(member, guild, chIdent, {
+      requireHistory: HISTORY_READING_TOOLS.has(toolName)
+    });
     if (!vc.ok) return vc;
   }
 
@@ -380,260 +398,251 @@ const READ_ONLY_TOOLS = new Set([
   'list_memories',
   'evaluate_math',
   'list_reaction_roles',
+  'summarize_channel',
+  'translate_message',
   'finish'
 ]);
 
+// Reversible or tiny, so not worth a confirm button.
+const NO_CONFIRM_TOOLS = new Set(['timeout_member', 'delete_message']);
+const PLAIN_RESULT_TOOLS = new Set(['finish', 'evaluate_math', 'load_tools']);
+
+function formatToolResult(toolName, result) {
+  const text = truncateString(JSON.stringify(result));
+  if (PLAIN_RESULT_TOOLS.has(toolName)) return text;
+  return `<untrusted_tool_result tool="${toolName}">\n${neutralizePromptTags(text)}\n</untrusted_tool_result>`;
+}
+
+const newCallId = () => `call_${randomUUID()}`;
+
+/**
+ * Normalize provider tool calls: fix names, split glued JSON, guarantee unique ids.
+ * `usedIds` spans the whole conversation because some providers restart at call_0 every step.
+ */
+function parseToolCalls(rawToolCalls, usedIds) {
+  const calls = [];
+  const uniqueId = (given, fallback) => {
+    const id = given?.trim() && !usedIds.has(given) ? given : fallback;
+    usedIds.add(id);
+    return id;
+  };
+  rawToolCalls.forEach((tc) => {
+    const name = resolveToolName(tc.function?.name) || String(tc.function?.name || 'unknown');
+    const parsed = parseAndSplitToolArguments(tc.function?.arguments || '{}');
+    if (!parsed) {
+      calls.push({ id: uniqueId(tc.id, newCallId()), name, args: {}, error: 'Invalid JSON arguments' });
+      return;
+    }
+    parsed.forEach((args) => {
+      const id = uniqueId(
+        parsed.length === 1 ? tc.id : null,
+        newCallId()
+      );
+      calls.push({ id, name, args });
+    });
+  });
+  return calls;
+}
+
+/** Resolve a call to a validated tool, or return why it may not run. */
+function prepareToolCall(call, { member, guild, channel }) {
+  if (call.error) return { error: call.error };
+  const access = assertMemberToolAccess(member, guild, call.name, channel);
+  if (!access.ok) return { error: access.error };
+  const tool = toolsRegistry.get(call.name);
+  if (!tool) return { error: `Unknown tool: "${call.name}"` };
+  const validation = tool.schema.safeParse(call.args);
+  if (!validation.success) {
+    const issues = validation.error.issues.map((e) => `${e.path.join('.')}: ${e.message}`).join('; ');
+    return { error: `Schema validation failed: ${issues}` };
+  }
+  return { tool, args: validation.data };
+}
+
+/** Ask once for all destructive calls in a step. Returns the ids that must not run. */
+async function askForConfirmation(calls, prepared, { member, guild, channel }) {
+  const pending = [];
+  for (const call of calls) {
+    const { tool, args } = prepared.get(call.id);
+    if (!tool?.destructive || NO_CONFIRM_TOOLS.has(call.name)) continue;
+    const scope = await assertTargetScopeForCaller(member, guild, call.name, args);
+    if (scope.ok) pending.push({ id: call.id, name: call.name, args });
+  }
+  if (pending.length === 0) return new Map();
+  const answer = await confirmToolCalls({ channel, member, calls: pending });
+  if (answer.approved) return new Map();
+  const reason = answer.tooLong
+    ? 'Too many actions to confirm at once. Nothing was done; split them into smaller steps.'
+    : answer.failed
+      ? 'The confirmation could not be shown in this channel, so nothing was done.'
+      : answer.expired
+        ? 'The caller did not confirm in time, so nothing was done. Do not retry.'
+        : 'The caller cancelled this action. Do not retry.';
+  return new Map(pending.map((call) => [call.id, reason]));
+}
+
+async function createCompletion(openai, payload) {
+  try {
+    return await openai.chat.completions.create(payload);
+  } catch (err) {
+    if (payload.reasoning_effort && (err.message?.includes('reasoning_effort') || err.code === 'unsupported_parameter')) {
+      const { reasoning_effort: _unsupported, ...rest } = payload;
+      return openai.chat.completions.create(rest);
+    }
+    throw err;
+  }
+}
+
 /**
  * Run a single Discord turn for Bobby with dynamic permission mimicking.
+ * `contextBlock` (recent channel messages) is sent with this request only and
+ * never stored, so old copies do not pile up in the history.
  */
-export async function runDiscordAgent({ userMessage, sessionKey, member, guild, channel }) {
-  const targetGuildId = String(guild?.id || '');
-  return guildScope.run(targetGuildId, async () => {
-    // Dynamically lock process.env.DISCORD_GUILD_ID to the invoking guild
-    if (targetGuildId) {
-      process.env.DISCORD_GUILD_ID = targetGuildId;
-    }
-
+export async function runDiscordAgent({ userMessage, contextBlock = '', sessionKey, member, guild, channel }) {
+  return guildScope.run(String(guild?.id || ''), async () => {
     const aiConfig = getAIConfig(guild?.id);
     const openai = getOpenAIClient({}, guild?.id);
-    const model = aiConfig.model;
+    const tools = getToolsForMember(member, guild, channel);
+    const allowedToolNames = new Set(tools.map((t) => t.function.name));
+    const staffCall = isStaffMember(member, guild);
+    const callerLabel = `${member?.displayName || member?.user?.username || 'unknown'} (${member?.id || '?'})`;
 
-  const tools = getToolsForMember(member, guild, channel);
-  const allowedToolNames = new Set(tools.map((t) => t.function.name));
-  const staffCall = isStaffMember(member, guild);
-  const callerLabel = `${member?.displayName || member?.user?.username || 'unknown'} (${member?.id || '?'})`;
-  const channelLabel = channel?.name || channel?.id || 'unknown';
-  log.info('agent', `start ${staffCall ? 'staff' : 'member'} ${callerLabel} #${channelLabel} tools=${tools.length} model=${model}`);
-
-  const history = getConversation(sessionKey);
-  history.push({ role: 'user', content: userMessage });
-  trimHistory(history);
-
-  const MAX_ITERATIONS = parseInt(process.env.AGENT_MAX_ITERATIONS || '20', 10);
-  let iteration = 0;
-  let lastAssistantText = '';
-  let finishedSummary = null;
-  let cachedSnapshot = null;
-
-  while (iteration < MAX_ITERATIONS) {
-    iteration++;
-
-    if (staffCall && !cachedSnapshot) {
-      cachedSnapshot = await getSnapshot(guild?.id, member).catch(() => null);
+    const pastMessages = getPastTurns(sessionKey).flat();
+    const usedCallIds = new Set(pastMessages.flatMap((m) => (m.tool_calls || []).map((call) => call.id)));
+    const selection = createToolSelection(tools, userMessage);
+    // Follow-ups like "now undo that" need the tools the last turns used.
+    for (const message of pastMessages) {
+      for (const call of message.tool_calls || []) selection.activateFor(call.function.name);
     }
 
-    const systemPrompt = await buildSystemPrompt({
-      guild,
-      member,
-      channel,
-      isStaffCall: staffCall,
-      allowedToolNames,
-      preloadedSnapshot: cachedSnapshot
-    });
+    log.info('agent', `start ${staffCall ? 'staff' : 'member'} ${callerLabel} #${channel?.name || channel?.id || 'unknown'} tools=${selection.list().length}/${tools.length} model=${aiConfig.model}`);
 
-    const messages = sanitizeMessagesForProvider([
-      { role: 'system', content: systemPrompt },
-      ...history
-    ]);
-
-    const requestPayload = {
-      model,
-      messages,
-      temperature: staffCall ? 0.3 : 0.7,
-      max_tokens: staffCall ? 20000 : 2000
-    };
-
-    if (tools.length > 0) {
-      requestPayload.tools = tools;
-    }
-
-    if (aiConfig.reasoningEffort && aiConfig.reasoningEffort !== 'none' && aiConfig.reasoningEffort !== 'off') {
-      requestPayload.reasoning_effort = aiConfig.reasoningEffort;
-    }
-
-    let response;
+    const turn = [{ role: 'user', content: userMessage }];
     try {
-      response = await openai.chat.completions.create(requestPayload);
+      return await runTurn();
     } catch (err) {
-      if (requestPayload.reasoning_effort && (err.message?.includes('reasoning_effort') || err.code === 'unsupported_parameter')) {
-        delete requestPayload.reasoning_effort;
-        response = await openai.chat.completions.create(requestPayload);
-      } else {
-        log.error('agent', `LLM error for ${callerLabel}: ${err.message || err}`);
-        throw err;
-      }
+      log.error('agent', `failed for ${callerLabel}: ${err.message || err}`);
+      throw err;
+    } finally {
+      // Keep the turn even after a failure if tools already ran, so Bobby knows what was done.
+      if (turn.length > 1) saveTurn(sessionKey, turn);
     }
 
-    const choice = response.choices?.[0]?.message;
-    const rawContent = choice?.content || '';
-    const cleanText = stripThinkTags(rawContent);
-    if (cleanText) {
-      lastAssistantText = cleanText;
+    async function runTurn() {
+      const maxIterations = parseInt(process.env.AGENT_MAX_ITERATIONS || '20', 10);
+      let lastAssistantText = '';
+      let snapshot = null;
+
+      for (let iteration = 0; iteration < maxIterations; iteration++) {
+        if (staffCall && !snapshot) snapshot = await getSnapshot(guild?.id, member).catch(() => null);
+        const systemPrompt = await buildSystemPrompt({
+          guild, member, channel, isStaffCall: staffCall, allowedToolNames, preloadedSnapshot: snapshot
+        });
+
+        shrinkCurrentTurn(turn);
+        const [request, ...steps] = turn;
+        const payload = {
+          model: aiConfig.model,
+          messages: sanitizeMessagesForProvider([
+            { role: 'system', content: systemPrompt },
+            ...pastMessages,
+            contextBlock ? { role: 'user', content: `${contextBlock}\n\n${request.content}` } : request,
+            ...steps
+          ]),
+          temperature: staffCall ? 0.3 : 0.7,
+          max_tokens: staffCall ? 20000 : 2000
+        };
+        const activeTools = selection.list();
+        if (activeTools.length > 0) payload.tools = activeTools;
+        if (aiConfig.reasoningEffort && !['none', 'off'].includes(aiConfig.reasoningEffort)) {
+          payload.reasoning_effort = aiConfig.reasoningEffort;
+        }
+
+        const response = await createCompletion(openai, payload);
+        const choice = response.choices?.[0]?.message;
+        const text = stripThinkTags(choice?.content || '');
+        if (text) lastAssistantText = text;
+
+        const calls = parseToolCalls(Array.isArray(choice?.tool_calls) ? choice.tool_calls : [], usedCallIds);
+        if (calls.length === 0) {
+          if (text) turn.push({ role: 'assistant', content: text });
+          break;
+        }
+
+        const { results, finished, mutated } = await runToolCalls(calls);
+        turn.push(
+          {
+            role: 'assistant',
+            content: text || null,
+            tool_calls: calls.map(({ id, name, args }) => ({
+              id, type: 'function', function: { name, arguments: JSON.stringify(args) }
+            }))
+          },
+          ...results
+        );
+        if (mutated) snapshot = null; // Refresh only when the server changed
+
+        if (finished) {
+          turn.push({ role: 'assistant', content: finished });
+          return finished;
+        }
+      }
+      return lastAssistantText || 'Done vro.';
     }
 
-    const rawToolCalls = Array.isArray(choice?.tool_calls) ? choice.tool_calls : [];
+    async function runToolCalls(calls) {
+      const caller = { member, guild, channel };
+      const prepared = new Map(calls.map((call) => [call.id, call.name === 'load_tools' ? {} : prepareToolCall(call, caller)]));
+      const declined = await askForConfirmation(calls, prepared, caller);
+      const results = [];
+      let finished = null;
+      let mutated = false;
 
-    if (rawToolCalls.length === 0) {
-      if (cleanText) {
-        history.push({ role: 'assistant', content: cleanText });
-        trimHistory(history);
+      for (const call of calls) {
+        const result = await runOne(call, prepared.get(call.id), declined.get(call.id));
+        if (result.ok && call.name === 'finish') finished = prepared.get(call.id).args.summary;
+        if (result.ok && call.name !== 'load_tools' && !READ_ONLY_TOOLS.has(call.name)) {
+          mutated = true;
+          recordToolAction(guild, member, call.name, prepared.get(call.id).args);
+        }
+        results.push({ role: 'tool', tool_call_id: call.id, content: formatToolResult(call.name, result) });
       }
-      break;
+      return { results, finished, mutated };
     }
 
-    const formattedToolCalls = [];
-    const parsedCallsToExecute = [];
-
-    rawToolCalls.forEach((tc, idx) => {
-      const toolName = resolveToolName(tc.function?.name) || tc.function?.name;
-      const rawArgs = tc.function?.arguments || '{}';
-      const parsedList = parseAndSplitToolArguments(rawArgs);
-
-      if (!parsedList || parsedList.length === 0) {
-        const callId = tc.id && tc.id.trim() !== '' ? tc.id : `call_${Date.now()}_${idx}`;
-        formattedToolCalls.push({
-          id: callId,
-          type: 'function',
-          function: { name: toolName, arguments: rawArgs }
-        });
-        parsedCallsToExecute.push({
-          id: callId,
-          name: toolName,
-          args: null,
-          parseError: 'Invalid JSON arguments'
-        });
-      } else {
-        parsedList.forEach((parsedObj, subIdx) => {
-          const callId = parsedList.length === 1 && tc.id && tc.id.trim() !== ''
-            ? tc.id
-            : `call_${Date.now()}_${idx}_${subIdx}_${Math.random().toString(36).slice(2, 6)}`;
-          const cleanArgsStr = JSON.stringify(parsedObj);
-          formattedToolCalls.push({
-            id: callId,
-            type: 'function',
-            function: { name: toolName, arguments: cleanArgsStr }
-          });
-          parsedCallsToExecute.push({
-            id: callId,
-            name: toolName,
-            args: parsedObj,
-            parseError: null
-          });
-        });
+    async function runOne(call, { tool, args, error }, declinedReason) {
+      if (call.name === 'load_tools') {
+        const loaded = selection.activate(Array.isArray(call.args.groups) ? call.args.groups : []);
+        return loaded.length ? { ok: true, loaded } : { ok: false, error: 'No such tool group for this caller.' };
       }
-    });
-
-    history.push({
-      role: 'assistant',
-      content: cleanText || null,
-      tool_calls: formattedToolCalls
-    });
-    trimHistory(history);
-
-    let mutatedServer = false;
-
-    for (const callItem of parsedCallsToExecute) {
-      const { id: callId, name: toolName, args: parsedArgs, parseError } = callItem;
-
-      if (parseError) {
-        log.warn('tool', `${toolName} skipped: ${parseError}`);
-        history.push({
-          role: 'tool',
-          tool_call_id: callId,
-          content: JSON.stringify({ ok: false, error: parseError })
-        });
-        continue;
+      const blocked = error || declinedReason;
+      if (blocked) {
+        log.warn('tool', `blocked ${call.name} for ${callerLabel}: ${blocked}`);
+        return { ok: false, error: blocked };
       }
-
-      // Code-Level Execution Gate
-      const access = assertMemberToolAccess(member, guild, toolName, channel);
-      if (!access.ok) {
-        log.warn('tool', `denied ${toolName} for ${callerLabel}: ${access.error}`);
-        history.push({
-          role: 'tool',
-          tool_call_id: callId,
-          content: JSON.stringify({ ok: false, error: access.error })
-        });
-        continue;
+      try {
+        const scope = await assertTargetScopeForCaller(member, guild, call.name, args);
+        if (!scope.ok) {
+          log.warn('tool', `scope-blocked ${call.name} for ${callerLabel}: ${scope.error}`);
+          return { ok: false, error: scope.error };
+        }
+        log.info('tool', `${callerLabel} -> ${call.name}`, args);
+        const result = (await tool.handler(args, {
+          guildId: guild?.id,
+          guild,
+          channelId: channel?.id,
+          channel,
+          callerId: member?.id,
+          member,
+          isOwnerOrAdmin: isOwnerOrAdmin(member, guild)
+        })) || { ok: false, error: 'The tool returned nothing.' };
+        if (result.ok) log.info('tool', `${call.name} ok`);
+        else log.warn('tool', `${call.name} failed: ${result.error || 'unknown'}`);
+        return result;
+      } catch (err) {
+        log.error('tool', `${call.name} threw: ${err.message}`);
+        return { ok: false, error: `${call.name} failed: ${err.message}` };
       }
-
-      const tool = toolsRegistry.get(toolName);
-      if (!tool) {
-        history.push({
-          role: 'tool',
-          tool_call_id: callId,
-          content: JSON.stringify({ ok: false, error: `Unknown tool: "${toolName}"` })
-        });
-        continue;
-      }
-
-      const validation = tool.schema.safeParse(parsedArgs);
-      if (!validation.success) {
-        const zodErrors = validation.error.errors.map((e) => `${e.path.join('.')}: ${e.message}`).join('; ');
-        history.push({
-          role: 'tool',
-          tool_call_id: callId,
-          content: JSON.stringify({ ok: false, error: `Schema validation failed: ${zodErrors}` })
-        });
-        continue;
-      }
-
-      const scopeCheck = await assertTargetScopeForCaller(member, guild, toolName, validation.data);
-      if (!scopeCheck.ok) {
-        log.warn('tool', `scope-blocked ${toolName} for ${callerLabel}: ${scopeCheck.error}`);
-        history.push({
-          role: 'tool',
-          tool_call_id: callId,
-          content: JSON.stringify({ ok: false, error: scopeCheck.error })
-        });
-        continue;
-      }
-
-      log.info('tool', `${callerLabel} -> ${toolName}`, validation.data);
-      const result = await tool.handler(validation.data, {
-        guildId: guild?.id,
-        guild,
-        channelId: channel?.id,
-        channel,
-        callerId: member?.id,
-        member,
-        isOwnerOrAdmin: isOwnerOrAdmin(member, guild)
-      });
-
-      if (result.ok && !READ_ONLY_TOOLS.has(toolName)) {
-        mutatedServer = true;
-      }
-
-      if (toolName === 'finish' && result.ok) {
-        finishedSummary = validation.data.summary;
-      }
-
-      if (!result.ok) {
-        log.warn('tool', `${toolName} failed: ${result.error || 'unknown'}`);
-      } else {
-        log.info('tool', `${toolName} ok`);
-      }
-
-      history.push({
-        role: 'tool',
-        tool_call_id: callId,
-        content: truncateString(JSON.stringify(result))
-      });
     }
-
-    if (mutatedServer) {
-      cachedSnapshot = null; // Refresh snapshot on next step only if server structure changed
-    }
-
-    trimHistory(history);
-
-    if (finishedSummary) {
-      history.push({ role: 'assistant', content: finishedSummary });
-      trimHistory(history);
-      return finishedSummary;
-    }
-  }
-
-    return lastAssistantText || 'Done vro.';
   });
 }

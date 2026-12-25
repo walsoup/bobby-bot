@@ -13,6 +13,7 @@ data/*.json
 
 # Builds & deployment archives
 *.zip
+bobby-bot.zip
 dist/
 build/
 
@@ -24,3 +25,6 @@ npm-debug.log*
 # OS Files
 .DS_Store
 Thumbs.db
+
+# SQLite storage
+data/*.db*

@@ -8,14 +8,14 @@
 *Lightweight (<100MB RAM), fast heuristic auto-mod, multi-model AI, and Mei Mei culture.*
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Node.js](https://img.shields.io/badge/Node.js-18%2B-green.svg)](https://nodejs.org/)
-[![Discord.js](https://img.shields.io/badge/discord.js-v14.16.3-5865F2.svg)](https://discord.js.org/)
+[![Node.js](https://img.shields.io/badge/Node.js-22.13%2B-green.svg)](https://nodejs.org/)
+[![Discord.js](https://img.shields.io/badge/discord.js-v14.29-5865F2.svg)](https://discord.js.org/)
 
 </div>
 
 ---
 
-Bobby is a 24/7 autonomous Discord server assistant designed for low resource consumption (<100MB RAM) on Discloud and VPS environments. It supports both `!` and `?` prefixes as well as direct conversational `@Bobby` mentions and dedicated auto-response channels.
+Bobby is a 24/7 autonomous Discord server assistant designed for low resource consumption (<100MB RAM) on Discloud and VPS environments. It supports slash commands, `!` and `?` prefixes, direct conversational `@Bobby` mentions and dedicated auto-response channels.
 
 ## Demo
 
@@ -56,6 +56,9 @@ Bobby embraces the Mei Mei (Tole Tole cat) culture and comes bundled with 15 ser
 
 ### Moderation & Protection
 - **Discipline:** `!warn`, `!warnings`, `!clearwarns`, `!history`, `!timeout`, `!untimeout`, `!kick`, `!ban`, `!unban`, `!softban`, `!nick`.
+- **Warning Escalation:** On by default: 3 warnings give a 60-minute timeout. Change it with `!escalation set <warnings> <timeout|kick|ban> [minutes]`, or turn it off with `!escalation off`.
+- **Mod Log:** `!modlog #channel` records what Bobby and staff do: warns, kicks, bans, timeouts, purges, and every change the AI makes. Bobby needs `View Audit Log` to include actions staff take directly in Discord.
+- **Confirm Buttons:** When you ask the AI for something destructive (bans, deleting channels or roles), it waits for you to press Confirm. Timeouts and single message deletions run right away.
 - **Channel Controls:** `!say [#channel] <message>` (also `!send`, `!tell`), `!purge <1-100>`, `!slowmode <secs|off>`, `!lock`, `!unlock`, `!hide`, `!unhide`, `!nuke`.
 - **Emergency Lockdown:** `!lockdown` and `!unlockall` for server-wide emergency response.
 - **Fast Heuristic Auto-Mod:** Sub-millisecond mass-mention and spam flood dampening without consuming LLM API calls.
@@ -79,10 +82,10 @@ Bobby embraces the Mei Mei (Tole Tole cat) culture and comes bundled with 15 ser
 - **Interactive AI Trivia:** `!trivia [topic]` generates AI multiple-choice trivia with clickable buttons, countdown timers, explanations, and score tracking (+10 pts).
 - **AI Riddle Challenge:** `!riddle [theme]` generates poetic riddles with automated 25-second chat hints and answer detection (+15 pts).
 - **Server Game Leaderboard:** `!leaderboard` (also `!triviastats`) ranks top trivia and riddle champions per server.
-- **Per-Guild Provider Switcher:** `!model [name]` and `!apiconfig` let you switch models (DeepSeek, OpenAI, OpenRouter, local endpoints) per server without restarting.
+- **Per-Guild Provider Switcher:** `!model [name]` and `/apiconfig` (keeps your key private) let the bot owner switch models and providers (DeepSeek, OpenAI, OpenRouter) per server without restarting.
 - **Discussion Summarizer:** `!summarize [#channel] [count]` (or `!tldr`) extracts bullet-point summaries of recent channel discussions.
 - **Multi-Language Translation:** `!translate <lang> <text>` (or `!tr`) translates messages while preserving Discord formatting and mentions.
-- **AI Modmail Triage:** Incoming user DMs are forwarded to a staff channel with structured AI triage cards (severity, category, summary, suggested actions) and staff `!reply <userId> <message>`.
+- **AI Modmail Triage:** Incoming user DMs are forwarded to a staff channel with structured AI triage cards (severity, category, summary, suggested actions). People who share several servers with Bobby pick one first. Staff answer with `!reply <userId> <message>`.
 - **Dedicated Auto-Response Channel:** `!aichannel #channel` lets Bobby respond to every message in a designated channel without requiring pings.
 - **Random Contextual Chatter:** `!chatter set [#ch] <count> <startTime> <endTime>` (e.g. `!chatter set #general 2 10am 11pm`) makes Bobby read chat context and drop casual, human-like comments within specified daily hours in the server's local timezone.
 - **Burst Debounce & Abstract Synthesis:** In auto-chat channels, rapid-fire messages from the same user are buffered (~1.8s) and synthesized into a single coherent prompt before running the agent. Direct `@Bobby` mentions and replies execute immediately with zero delay.
@@ -91,9 +94,11 @@ Bobby embraces the Mei Mei (Tole Tole cat) culture and comes bundled with 15 ser
 
 ## Command Reference
 
+The most-used commands also exist as slash commands; type `/` to see the ones you can use.
+
 | Category | Commands |
 | :--- | :--- |
-| **Moderation** | `!say`, `!warn`, `!warnings`, `!clearwarns`, `!history`, `!timeout`, `!untimeout`, `!kick`, `!ban`, `!unban`, `!softban`, `!nick`, `!purge`, `!slowmode`, `!lock`, `!unlock`, `!hide`, `!unhide`, `!nuke`, `!lockdown`, `!unlockall` |
+| **Moderation** | `!say`, `!warn`, `!warnings`, `!clearwarns`, `!history`, `!timeout`, `!untimeout`, `!kick`, `!ban`, `!unban`, `!softban`, `!nick`, `!modlog`, `!escalation`, `!purge`, `!slowmode`, `!lock`, `!unlock`, `!hide`, `!unhide`, `!nuke`, `!lockdown`, `!unlockall` |
 | **Community** | `!tag`, `!tags`, `!suggest`, `!approve`, `!deny`, `!ticket`, `!close`, `!transcript`, `!gway`, `!reroll`, `!starboard` |
 | **Server & Roles** | `!roles`, `!roleinfo`, `!giverole`, `!takerole`, `!emojis`, `!enlarge`, `!addemoji`, `!serverinfo`, `!channelinfo`, `!members`, `!audit`, `!config`, `!timezone`, `!backup`, `!restore` |
 | **Utility & Fun** | `!trivia`, `!riddle`, `!leaderboard`, `!remind`, `!poll`, `!choose`, `!math`, `!userinfo`, `!avatar`, `!roll`, `!flip`, `!8ball`, `!tole` |
@@ -104,10 +109,11 @@ Bobby embraces the Mei Mei (Tole Tole cat) culture and comes bundled with 15 ser
 ## Installation & Setup
 
 ### Prerequisites
-- Node.js 18+ (tested on Node 20 / 22 / 24)
+- Node.js 22.13 or newer (Bobby uses the built-in SQLite)
 - A Discord Bot Token from [Discord Developer Portal](https://discord.com/developers/applications) with:
   - **Message Content Intent** (Privileged)
   - **Server Members Intent** (Privileged)
+- Invite the bot with the `bot` and `applications.commands` scopes
 
 ### 1. Clone & Install
 ```bash
@@ -135,12 +141,18 @@ OPENAI_BASE_URL=https://openrouter.ai/api/v1
 ```bash
 npm test
 ```
-All 23 test suites should pass cleanly.
+Tests use a temporary data folder and a fake AI server, so they need no token and never touch `data/`.
 
 ### 4. Start the Bot
 ```bash
 npm start
 ```
+
+---
+
+## Data
+
+Server settings live in `data/bobby.db` (SQLite). An existing `data/settings.json` is imported on the first start and left untouched. Each start also writes `data/bobby.backup.db`, which Bobby restores from if the main database is damaged. Set `BOBBY_DATA_DIR` to store it elsewhere.
 
 ---
 
@@ -160,9 +172,11 @@ APT=tools
 
 To create a Discloud upload package:
 ```bash
-tar -a -c -f bobby-bot.zip src assets data package.json package-lock.json discloud.config .discloudignore .env
+tar -a -c -f bobby-bot.zip src assets package.json package-lock.json discloud.config .discloudignore
 ```
-Upload `bobby-bot.zip` directly to Discloud via dashboard or CLI.
+Upload `bobby-bot.zip` directly to Discloud via dashboard or CLI, and set your environment variables in the Discloud panel.
+
+> ⚠️ **Never zip `.env` or `data/` into reusable archives.** Do not include `.env` (bot token, API keys), `data/settings.json` or `data/*.db` (per-guild provider keys and server settings) in any archive you share, commit, or reuse for another deployment — anyone with that zip has full control of your bot. If you must deploy with them, keep the archive private, upload it only to your own Discloud account, and delete local copies immediately afterwards.
 
 ---
 

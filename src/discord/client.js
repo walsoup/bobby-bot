@@ -1,5 +1,5 @@
 import { setCachedBotOwnerId } from '../agent/tools.js';
-import { ActivityType, Client, GatewayIntentBits, ChannelType, Events, Partials, Options, PermissionFlagsBits, EmbedBuilder } from 'discord.js';
+import { ActivityType, Client, GatewayIntentBits, Events, MessageFlags, Partials, Options, PermissionFlagsBits, EmbedBuilder } from 'discord.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { setupModeratorAndChat } from './moderator.js';
 import {
@@ -17,13 +17,18 @@ import {
   getGuildTimezone
 } from '../util/storage.js';
 import { generateChatterMessage } from '../agent/aiServices.js';
+import { log, sanitizeErrorForDiscord } from '../util/log.js';
+import { pickRandom } from '../util/random.js';
+import { attachAuditLogListener } from './modlog.js';
+import { handleModmailPick, MODMAIL_PICKER_ID } from './modmail.js';
+import { handleSlashInteraction, registerSlashCommands } from './slash.js';
 
 export const guildScope = new AsyncLocalStorage();
 
 let clientInstance = null;
 let clientReadyPromise = null;
 
-const PRIVILEGED_INTENTS = [
+export const PRIVILEGED_INTENTS = [
   GatewayIntentBits.Guilds,
   GatewayIntentBits.GuildModeration,
   GatewayIntentBits.GuildEmojisAndStickers,
@@ -33,13 +38,14 @@ const PRIVILEGED_INTENTS = [
   GatewayIntentBits.GuildVoiceStates,
   GatewayIntentBits.GuildMessages,
   GatewayIntentBits.GuildMessageReactions,
+  GatewayIntentBits.DirectMessages,
   GatewayIntentBits.GuildScheduledEvents,
   GatewayIntentBits.AutoModerationConfiguration,
   GatewayIntentBits.MessageContent,
   GatewayIntentBits.GuildMembers
 ];
 
-const BASE_INTENTS = [
+export const BASE_INTENTS = [
   GatewayIntentBits.Guilds,
   GatewayIntentBits.GuildModeration,
   GatewayIntentBits.GuildEmojisAndStickers,
@@ -49,6 +55,7 @@ const BASE_INTENTS = [
   GatewayIntentBits.GuildVoiceStates,
   GatewayIntentBits.GuildMessages,
   GatewayIntentBits.GuildMessageReactions,
+  GatewayIntentBits.DirectMessages,
   GatewayIntentBits.GuildScheduledEvents,
   GatewayIntentBits.AutoModerationConfiguration
 ];
@@ -124,125 +131,115 @@ function attachEventHandlers(client) {
     }
   });
 
-  // Handle reaction role add
-  client.on(Events.MessageReactionAdd, async (reaction, user) => {
-    if (!reaction || user.bot) return;
-    try {
-      if (reaction.partial) await reaction.fetch().catch(() => null);
-      if (reaction.message.partial) await reaction.message.fetch().catch(() => null);
-      const guild = reaction.message.guild;
-      if (!guild) return;
+  client.on(Events.MessageReactionAdd, (reaction, user) => handleReaction(client, reaction, user, true));
+  client.on(Events.MessageReactionRemove, (reaction, user) => handleReaction(client, reaction, user, false));
 
-      const cfg = getGuildConfig(guild.id);
-      const msgEntry = cfg?.reaction_roles?.[reaction.message.id];
-      if (!msgEntry || !msgEntry.mappings) return;
-
-      const emojiKey = reaction.emoji.id || reaction.emoji.name;
-      const roleId = msgEntry.mappings[emojiKey] || msgEntry.mappings[reaction.emoji.name] || msgEntry.mappings[`<:${reaction.emoji.name}:${reaction.emoji.id}>`];
-      if (!roleId) return;
-
-      const member = await guild.members.fetch(user.id).catch(() => null);
-      const role = await guild.roles.fetch(roleId).catch(() => null);
-      if (!member || !role) return;
-
-      const botMe = guild.members.me || (await guild.members.fetch(client.user.id).catch(() => null));
-      if (botMe && botMe.roles.highest.position > role.position && !role.permissions.has(PermissionFlagsBits.Administrator)) {
-        await member.roles.add(role, 'Bobby Reaction Role self-assign');
-      }
-    } catch (err) {
-      console.error('[ReactionRole Add Error]', err.message);
-    }
-
-    await handleStarboardReaction(reaction, user, false).catch(() => null);
-  });
-
-  // Handle reaction role remove
-  client.on(Events.MessageReactionRemove, async (reaction, user) => {
-    if (!reaction || user.bot) return;
-    try {
-      if (reaction.partial) await reaction.fetch().catch(() => null);
-      if (reaction.message.partial) await reaction.message.fetch().catch(() => null);
-      const guild = reaction.message.guild;
-      if (!guild) return;
-
-      const cfg = getGuildConfig(guild.id);
-      const msgEntry = cfg?.reaction_roles?.[reaction.message.id];
-      if (!msgEntry || !msgEntry.mappings) {
-        await handleStarboardReaction(reaction, user, true).catch(() => null);
-        return;
-      }
-
-      const emojiKey = reaction.emoji.id || reaction.emoji.name;
-      const roleId = msgEntry.mappings[emojiKey] || msgEntry.mappings[reaction.emoji.name] || msgEntry.mappings[`<:${reaction.emoji.name}:${reaction.emoji.id}>`];
-      if (!roleId) {
-        await handleStarboardReaction(reaction, user, true).catch(() => null);
-        return;
-      }
-
-      const member = await guild.members.fetch(user.id).catch(() => null);
-      const role = await guild.roles.fetch(roleId).catch(() => null);
-      if (!member || !role) {
-        await handleStarboardReaction(reaction, user, true).catch(() => null);
-        return;
-      }
-
-      const botMe = guild.members.me || (await guild.members.fetch(client.user.id).catch(() => null));
-      if (botMe && botMe.roles.highest.position > role.position && !role.permissions.has(PermissionFlagsBits.Administrator)) {
-        await member.roles.remove(role, 'Bobby Reaction Role remove');
-      }
-    } catch (err) {
-      console.error('[ReactionRole Remove Error]', err.message);
-    }
-
-    await handleStarboardReaction(reaction, user, true).catch(() => null);
-  });
-
-  // Handle modern select menu & button roles
   client.on(Events.InteractionCreate, async (interaction) => {
-    if (!interaction.guild) return;
     try {
-      if (interaction.isStringSelectMenu() && interaction.customId.startsWith('bobby_role_select_')) {
-        const selectedRoleIds = interaction.values;
-        const member = interaction.member;
-        if (!member) return;
-
-        const allOptionRoleIds = interaction.component.options.map((opt) => opt.value);
-        const botMe = interaction.guild.members.me || (await interaction.guild.members.fetch(client.user.id).catch(() => null));
-
-        for (const rid of allOptionRoleIds) {
-          const role = await interaction.guild.roles.fetch(rid).catch(() => null);
-          if (!role || role.permissions.has(PermissionFlagsBits.Administrator)) continue;
-          if (botMe && botMe.roles.highest.position <= role.position) continue;
-
-          if (selectedRoleIds.includes(rid)) {
-            if (!member.roles.cache.has(rid)) {
-              await member.roles.add(role, 'Bobby Select Menu Role');
-            }
-          } else {
-            if (member.roles.cache.has(rid)) {
-              await member.roles.remove(role, 'Bobby Select Menu Role');
-            }
-          }
-        }
-
-        await interaction.reply({
-          content: 'Your roles have been updated.',
-          ephemeral: true
-        });
+      if (interaction.isStringSelectMenu() && interaction.customId === MODMAIL_PICKER_ID) {
+        await handleModmailPick(interaction, client);
+      } else if (interaction.isStringSelectMenu() && interaction.customId.startsWith('bobby_role_select_')) {
+        await handleRoleMenu(interaction, client);
+      } else if (interaction.isChatInputCommand() || interaction.isModalSubmit()) {
+        await handleSlashInteraction(interaction, client);
       }
     } catch (err) {
-      console.error('[Role Interaction Error]', err.message);
-      if (!interaction.replied && !interaction.deferred) {
-        await interaction.reply({ content: 'Failed to update roles: ' + err.message, ephemeral: true }).catch(() => null);
-      }
+      console.error('[Interaction Error]', err.message);
+      const reply = { content: `Something went wrong: ${sanitizeErrorForDiscord(err)}`, flags: MessageFlags.Ephemeral };
+      await (interaction.replied || interaction.deferred ? interaction.followUp(reply) : interaction.reply(reply)).catch(() => null);
     }
   });
 
+  attachAuditLogListener(client);
   setupModeratorAndChat(client);
+}
+
+/** Self-service role dropdown created by create_role_menu. */
+async function handleRoleMenu(interaction, client) {
+  const { guild, member } = interaction;
+  if (!guild || !member) return;
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+  const botMe = guild.members.me || (await guild.members.fetch(client.user.id).catch(() => null));
+
+  for (const { value: roleId } of interaction.component.options) {
+    const role = await guild.roles.fetch(roleId).catch(() => null);
+    if (!role || role.permissions.has(PermissionFlagsBits.Administrator)) continue;
+    if (botMe && botMe.roles.highest.position <= role.position) continue;
+
+    const wants = interaction.values.includes(roleId);
+    if (wants === member.roles.cache.has(roleId)) continue;
+    if (wants) await member.roles.add(role, 'Bobby Select Menu Role');
+    else await member.roles.remove(role, 'Bobby Select Menu Role');
+  }
+  await interaction.editReply({ content: 'Your roles have been updated.' });
+}
+
+function findReactionRoleId(mappings, emoji) {
+  const { id, name } = emoji;
+  return mappings[id || name] || mappings[name] || mappings[`<:${name}:${id}>`] || mappings[`<a:${name}:${id}>`];
+}
+
+async function applyReactionRole(client, reaction, user, added) {
+  const { guild } = reaction.message;
+  const mappings = getGuildConfig(guild.id)?.reaction_roles?.[reaction.message.id]?.mappings;
+  const roleId = mappings && findReactionRoleId(mappings, reaction.emoji);
+  if (!roleId) return;
+
+  const member = await guild.members.fetch(user.id).catch(() => null);
+  const role = await guild.roles.fetch(roleId).catch(() => null);
+  if (!member || !role || role.permissions.has(PermissionFlagsBits.Administrator)) return;
+
+  const botMe = guild.members.me || (await guild.members.fetch(client.user.id).catch(() => null));
+  if (!botMe || botMe.roles.highest.position <= role.position) return;
+  if (added) await member.roles.add(role, 'Bobby Reaction Role self-assign');
+  else await member.roles.remove(role, 'Bobby Reaction Role remove');
+}
+
+/** Every reaction feeds two independent features: reaction roles and the starboard. */
+export async function handleReaction(client, reaction, user, added) {
+  if (!reaction || user.bot) return;
+  if (reaction.partial) await reaction.fetch().catch(() => null);
+  if (reaction.message.partial) await reaction.message.fetch().catch(() => null);
+  if (!reaction.message.guild) return;
+
+  await applyReactionRole(client, reaction, user, added).catch((err) => {
+    console.error('[ReactionRole Error]', err.message);
+  });
+  await handleStarboardReaction(reaction, user, !added);
+}
+
+async function onReady(readyClient, hasPrivileged) {
+  await readyClient.application?.fetch?.().catch(() => null);
+  const owner = readyClient.application?.owner;
+  if (owner?.members) {
+    for (const memberId of owner.members.keys()) setCachedBotOwnerId(memberId);
+  } else if (owner?.id) {
+    setCachedBotOwnerId(owner.id);
+  }
+  readyClient.user?.setPresence({
+    activities: [{ name: 'the server | @Bobby', type: ActivityType.Watching }],
+    status: 'online'
+  });
+  await performSelfCheck(readyClient, hasPrivileged).catch(() => null);
+  await registerSlashCommands(readyClient);
+  startPersistentReminders(readyClient);
+  startPersistentGiveaways(readyClient);
+  startPersistentChatter(readyClient);
+}
+
+/** Log in and resolve once the client is ready and all persistent jobs are armed. */
+function connect(client, token, hasPrivileged) {
+  return new Promise((resolve, reject) => {
+    client.once(Events.ClientReady, (readyClient) => {
+      onReady(readyClient, hasPrivileged).then(() => resolve(readyClient), reject);
+    });
+    client.login(token.trim()).catch(reject);
+  });
 }
 
 async function loginClientWithFallback(token) {
   const baseClientOptions = {
+    allowedMentions: { parse: [] },
     partials: CLIENT_PARTIALS,
     makeCache: Options.cacheWithLimits({
       MessageManager: 35,
@@ -261,32 +258,7 @@ async function loginClientWithFallback(token) {
   attachEventHandlers(client);
 
   try {
-    await new Promise((resolve, reject) => {
-      client.once(Events.ClientReady, async (readyClient) => {
-        try {
-          await readyClient.application?.fetch?.();
-          if (readyClient.application?.owner?.id) {
-            setCachedBotOwnerId(readyClient.application.owner.id);
-          } else if (readyClient.application?.owner?.members) {
-            for (const [memberId] of readyClient.application.owner.members) {
-              setCachedBotOwnerId(memberId);
-            }
-          }
-        } catch (_) {}
-        readyClient.user?.setPresence({
-          activities: [{ name: 'the server | @Bobby', type: ActivityType.Watching }],
-          status: 'online'
-        });
-        await performSelfCheck(readyClient, true).catch(() => null);
-        startPersistentReminders(readyClient);
-        startPersistentGiveaways(readyClient);
-        startPersistentChatter(readyClient);
-        resolve(readyClient);
-      });
-
-      client.login(token.trim()).catch(reject);
-    });
-
+    await connect(client, token, true);
     return { client, hasPrivileged: true };
   } catch (err) {
     if (err.code === 'DisallowedIntents' || err.message?.includes('disallowed') || err.message?.includes('intent')) {
@@ -300,22 +272,7 @@ async function loginClientWithFallback(token) {
       const fallbackClient = new Client({ ...baseClientOptions, intents: BASE_INTENTS });
       attachEventHandlers(fallbackClient);
 
-      await new Promise((resolve, reject) => {
-        fallbackClient.once(Events.ClientReady, async (readyClient) => {
-          readyClient.user?.setPresence({
-            activities: [{ name: 'the server | @Bobby', type: ActivityType.Watching }],
-            status: 'online'
-          });
-          await performSelfCheck(readyClient, false).catch(() => null);
-          startPersistentReminders(readyClient);
-          startPersistentGiveaways(readyClient);
-          startPersistentChatter(readyClient);
-          resolve(readyClient);
-        });
-
-        fallbackClient.login(token.trim()).catch(reject);
-      });
-
+      await connect(fallbackClient, token, false);
       return { client: fallbackClient, hasPrivileged: false };
     }
 
@@ -388,14 +345,24 @@ export function startPersistentReminders(client) {
 /**
  * Handle Starboard reactions (Carl-bot parity).
  */
-export async function handleStarboardReaction(reaction, user, isRemove = false) {
-  if (!reaction || reaction.emoji?.name !== '⭐') return;
-  const guild = reaction.message?.guild;
-  if (!guild) return;
+const starboardLocks = new Map();
 
+export async function handleStarboardReaction(reaction, user, isRemove = false) {
+  if (reaction?.emoji?.name !== '⭐' || !reaction.message?.guild) return;
+  // One update at a time per message, or two quick stars would post it twice.
+  const key = reaction.message.id;
+  const previous = starboardLocks.get(key) || Promise.resolve();
+  const current = previous.then(() => updateStarboard(reaction, isRemove));
+  starboardLocks.set(key, current);
+  await current;
+  if (starboardLocks.get(key) === current) starboardLocks.delete(key);
+}
+
+async function updateStarboard(reaction, isRemove) {
+  const { guild } = reaction.message;
   const cfg = getGuildConfig(guild.id);
   const sb = cfg?.starboard;
-  if (!sb?.channelId) return;
+  if (!sb?.channelId || sb.channelId === reaction.message.channelId) return;
 
   const threshold = sb.threshold || 3;
   const count = reaction.count || 0;
@@ -453,52 +420,68 @@ export async function handleStarboardReaction(reaction, user, isRemove = false) 
   }
 }
 
+const GIVEAWAY_RETRY_MS = 5 * 60_000;
+const UNKNOWN_GUILD = 10004;
+const UNKNOWN_CHANNEL = 10003;
+const UNKNOWN_MESSAGE = 10008;
+const MISSING_ACCESS = 50001;
+const GONE_CODES = new Set([UNKNOWN_GUILD, UNKNOWN_CHANNEL, UNKNOWN_MESSAGE, MISSING_ACCESS]);
+
+/** Everyone who reacted, not just the first 100 Discord returns per page. */
+export async function fetchAllReactors(reaction) {
+  const users = new Map();
+  let after;
+  for (;;) {
+    const page = await reaction.users.fetch({ limit: 100, ...(after ? { after } : {}) });
+    for (const [id, user] of page) users.set(id, user);
+    if (page.size < 100) return [...users.values()];
+    after = [...page.keys()].at(-1);
+  }
+}
+
 /**
- * Resolve an active giveaway and announce winner(s).
+ * Resolve an active giveaway and announce winner(s). A reroll skips the
+ * previous winners. Returns the winners, or null if it could not be resolved.
  */
-export async function resolveGiveaway(client, gway) {
+export async function resolveGiveaway(client, gway, { reroll = false } = {}) {
   try {
-    const guild = await client.guilds.fetch(gway.guildId).catch(() => null);
-    if (!guild) return;
-    const channel = await guild.channels.fetch(gway.channelId).catch(() => null);
-    if (!channel || !channel.isTextBased()) return;
-    const msg = await channel.messages.fetch(gway.messageId).catch(() => null);
-    if (!msg) return;
+    const guild = await client.guilds.fetch(gway.guildId);
+    const channel = await guild.channels.fetch(gway.channelId);
+    const msg = await channel.messages.fetch(gway.messageId);
 
     const reaction = msg.reactions?.cache?.get('🎉');
-    const users = reaction ? await reaction.users.fetch().catch(() => new Map()) : new Map();
-    const eligible = Array.from(users.values()).filter((u) => !u.bot).map((u) => u.id);
+    const users = reaction ? await fetchAllReactors(reaction) : [];
+    const excluded = new Set(reroll ? gway.winners || [] : []);
+    const eligible = users.filter((u) => !u.bot && !excluded.has(u.id)).map((u) => u.id);
+    const winners = pickRandom(eligible, gway.winnersCount || 1);
+    if (reroll && winners.length === 0) return winners;
 
-    const winnerCount = Math.min(gway.winnersCount || 1, eligible.length);
-    const shuffled = [...eligible].sort(() => 0.5 - Math.random());
-    const winners = shuffled.slice(0, winnerCount);
-
-    endGuildGiveaway(gway.guildId, gway.messageId, winners);
-
+    endGuildGiveaway(gway.guildId, gway.messageId, reroll ? [...excluded, ...winners] : winners);
+    const mentions = winners.map((id) => `<@${id}>`).join(', ');
     const embed = new EmbedBuilder()
       .setColor('#5865F2')
-      .setTitle(`Giveaway Ended: ${gway.prize}`)
-      .setDescription(
-        winners.length > 0
-          ? `**Winner(s):** ${winners.map((id) => `<@${id}>`).join(', ')}`
-          : 'No valid participants reacted with 🎉.'
-      )
+      .setTitle(`Giveaway Ended: ${gway.prize}`.slice(0, 256))
+      .setDescription(mentions ? `**Winner(s):** ${mentions}` : 'No valid participants reacted with 🎉.')
       .setFooter({ text: 'Giveaway Ended' })
       .setTimestamp();
-
     await msg.edit({ embeds: [embed] }).catch(() => null);
 
-    if (winners.length > 0) {
-      await channel.send({
-        content: `Congratulations ${winners.map((id) => `<@${id}>`).join(', ')}! You won the giveaway for **${gway.prize}**!`
-      });
-    } else {
-      await channel.send({
-        content: `The giveaway for **${gway.prize}** has ended with no entries.`
-      });
-    }
+    await channel.send(
+      mentions
+        ? { content: `Congratulations ${mentions}! You won the giveaway for **${gway.prize}**!`, allowedMentions: { users: winners } }
+        : { content: `The giveaway for **${gway.prize}** has ended with no entries.` }
+    ).catch((err) => log.warn('giveaway', `Could not announce the result: ${err.message}`));
+    return winners;
   } catch (err) {
-    console.error('[Resolve Giveaway Error]', err.message);
+    log.warn('giveaway', `Could not resolve ${gway.messageId}: ${err.message}`);
+    if (reroll) return null;
+    if (GONE_CODES.has(err.code)) {
+      endGuildGiveaway(gway.guildId, gway.messageId, []);
+    } else {
+      // Probably an outage: keep it pending and try again instead of losing it.
+      setTimeout(() => resolveGiveaway(client, gway), GIVEAWAY_RETRY_MS).unref();
+    }
+    return null;
   }
 }
 
@@ -805,6 +788,8 @@ async function performSelfCheck(readyClient, hasPrivileged = true) {
  */
 export async function getGuild(targetGuildId = null) {
   const scopeGuildId = guildScope.getStore();
+  // process.env.DISCORD_GUILD_ID is only a static boot-time fallback from .env;
+  // it is never mutated at runtime (per-request scope comes from guildScope).
   const guildId = (targetGuildId || scopeGuildId || process.env.DISCORD_GUILD_ID || '').trim();
   if (!guildId) {
     throw new Error('Target Guild ID is not provided in context.');

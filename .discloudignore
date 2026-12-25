@@ -1,3 +1,7 @@
 node_modules/
 logs/
+test/
+.git/
 *.zip
+data/settings.json
+data/*.db*
