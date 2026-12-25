@@ -6,6 +6,7 @@ import {
   FALLBACK_TRIVIA_QUESTIONS,
   FALLBACK_RIDDLES
 } from '../../agent/aiServices.js';
+import { onAiCooldown } from './shared.js';
 
 export async function handleGamesCommand({ message, cmd, args, rest }) {
   // !trivia [topic]
@@ -46,6 +47,7 @@ export async function handleGamesCommand({ message, cmd, args, rest }) {
     }
     const topic = topicWords.join(' ').trim() || 'General Knowledge';
 
+    if (await onAiCooldown(message)) return true;
     let trivia;
     try {
       trivia = await generateTriviaQuestion({ topic, difficulty, guildId: message.guild.id });
@@ -174,6 +176,7 @@ export async function handleGamesCommand({ message, cmd, args, rest }) {
   if (cmd === 'riddle' || cmd === 'riddles') {
     const theme = rest || 'General';
 
+    if (await onAiCooldown(message)) return true;
     let riddle;
     try {
       riddle = await generateRiddle({ theme, guildId: message.guild.id });

@@ -1,43 +1,18 @@
-import fs from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { loadAllGuilds, saveGuild, closeDatabase } from './db.js';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-const DATA_DIR = path.resolve(__dirname, '../../data');
-const SETTINGS_FILE = path.join(DATA_DIR, 'settings.json');
-
+// Every guild config lives in memory; SQLite holds one row per guild and only
+// the changed guild is written back.
 let inMemorySettings = null;
 
-function ensureDataDir() {
-  if (!fs.existsSync(DATA_DIR)) {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
-  }
-}
-
 function loadSettings() {
-  if (inMemorySettings !== null) return inMemorySettings;
-  ensureDataDir();
-  if (fs.existsSync(SETTINGS_FILE)) {
-    try {
-      const raw = fs.readFileSync(SETTINGS_FILE, 'utf8');
-      inMemorySettings = JSON.parse(raw);
-    } catch (_) {
-      inMemorySettings = {};
-    }
-  } else {
-    inMemorySettings = {};
-  }
+  inMemorySettings ??= loadAllGuilds();
   return inMemorySettings;
 }
 
-function persistSettings() {
-  ensureDataDir();
-  try {
-    fs.writeFileSync(SETTINGS_FILE, JSON.stringify(inMemorySettings, null, 2), 'utf8');
-  } catch (err) {
-    console.error('Failed to save settings.json:', err.message);
-  }
+/** Close the database and drop the cache; the next access reopens it. */
+export function closeStorage() {
+  closeDatabase();
+  inMemorySettings = null;
 }
 
 export function getGuildConfig(guildId) {
@@ -78,7 +53,7 @@ export function updateGuildConfig(guildId, updaterFn) {
   if (!guildId) return {};
   const cfg = getGuildConfig(guildId);
   updaterFn(cfg);
-  persistSettings();
+  saveGuild(guildId, cfg);
   return cfg;
 }
 
@@ -347,6 +322,8 @@ export function importGuildConfig(guildId, newConfig) {
     tickets: target.tickets || { counter: 0, active: {} },
     timezone: target.timezone || existing?.timezone || 'UTC',
     game_scores: target.game_scores || existing?.game_scores || {},
+    mod_log: { channelId: target.mod_log?.channelId ? String(target.mod_log.channelId) : null },
+    escalation: normalizeEscalation(target.escalation),
     ...(target.chatter || existing?.chatter ? { chatter: target.chatter || existing.chatter } : {}),
     ...(target.auto_chat_channel !== undefined
       ? { auto_chat_channel: target.auto_chat_channel }
@@ -354,7 +331,7 @@ export function importGuildConfig(guildId, newConfig) {
         ? { auto_chat_channel: existing.auto_chat_channel }
         : {})
   };
-  persistSettings();
+  saveGuild(guildId, all[guildId]);
   return all[guildId];
 }
 
@@ -814,4 +791,47 @@ export function addGuildGameScore(guildId, userId, points = 10, gameType = 'triv
     userRecord = { ...record };
   });
   return userRecord;
+}
+
+// ---------------------------------------------------------------------------
+// Mod Log & Warning Escalation
+// ---------------------------------------------------------------------------
+
+export function getGuildModLog(guildId) {
+  return getGuildConfig(guildId).mod_log || { channelId: null };
+}
+
+export function setGuildModLog(guildId, channelId = null) {
+  updateGuildConfig(guildId, (cfg) => {
+    cfg.mod_log = { channelId: channelId ? String(channelId) : null };
+  });
+}
+
+export const ESCALATION_ACTIONS = ['timeout', 'kick', 'ban'];
+const DEFAULT_ESCALATION = { enabled: true, steps: [{ warnings: 3, action: 'timeout', minutes: 60 }] };
+
+/** Validate and sort escalation settings; unset or malformed input yields the default. */
+export function normalizeEscalation(raw) {
+  if (!raw || !Array.isArray(raw.steps)) return structuredClone(DEFAULT_ESCALATION);
+  const byCount = new Map();
+  for (const step of raw.steps) {
+    const warnings = Number(step?.warnings);
+    if (!Number.isInteger(warnings) || warnings < 1 || warnings > 100 || !ESCALATION_ACTIONS.includes(step.action)) continue;
+    const clean = { warnings, action: step.action };
+    if (step.action === 'timeout') clean.minutes = Math.min(40320, Math.max(1, Math.trunc(Number(step.minutes)) || 60));
+    byCount.set(warnings, clean);
+  }
+  return { enabled: raw.enabled !== false, steps: [...byCount.values()].sort((a, b) => a.warnings - b.warnings) };
+}
+
+export function getGuildEscalation(guildId) {
+  return normalizeEscalation(getGuildConfig(guildId).escalation);
+}
+
+export function setGuildEscalation(guildId, escalation) {
+  const clean = normalizeEscalation(escalation);
+  updateGuildConfig(guildId, (cfg) => {
+    cfg.escalation = clean;
+  });
+  return clean;
 }

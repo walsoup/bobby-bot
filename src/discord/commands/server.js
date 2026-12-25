@@ -1,5 +1,7 @@
 import { EmbedBuilder, PermissionFlagsBits } from 'discord.js';
-import { isStaffMember, isOwnerOrAdmin } from '../../agent/tools.js';
+import { isOwnerOrAdmin } from '../../agent/tools.js';
+import { fetchRemoteFile } from '../../util/network.js';
+import { recordModAction } from '../modlog.js';
 
 export async function handleServerCommand({ message, client, cmd, args, rest }) {
   // !audit
@@ -79,8 +81,8 @@ export async function handleServerCommand({ message, client, cmd, args, rest }) 
 
   // !addemoji / !uploademoji <name> <url>
   if (cmd === 'addemoji' || cmd === 'uploademoji') {
-    if (!isStaffMember(message.member, message.guild)) {
-      await message.reply({ content: 'You need staff permissions to add emojis.' });
+    if (!message.member.permissions.has(PermissionFlagsBits.ManageGuildExpressions)) {
+      await message.reply({ content: 'You need `ManageGuildExpressions` permission to add emojis.' });
       return true;
     }
     let name = args[1];
@@ -96,7 +98,7 @@ export async function handleServerCommand({ message, client, cmd, args, rest }) 
     }
     try {
       const created = await message.guild.emojis.create({
-        attachment: imageUrl,
+        attachment: await fetchRemoteFile(imageUrl, { maxBytes: 256 * 1024 }),
         name,
         reason: `Added by ${message.author.tag} via !addemoji`
       });
@@ -192,6 +194,7 @@ export async function handleServerCommand({ message, client, cmd, args, rest }) 
       return true;
     }
     await target.roles.add(role, `Assigned by ${message.author.tag} via !giverole`);
+    await recordModAction(message.guild, { action: 'Give role', moderator: message.author, target, details: `<@&${role.id}>`, via: 'Command' });
     await message.reply({ content: `Added role **${role.name}** to ${target.displayName}.` });
     return true;
   }
@@ -225,6 +228,7 @@ export async function handleServerCommand({ message, client, cmd, args, rest }) 
       return true;
     }
     await target.roles.remove(role, `Removed by ${message.author.tag} via !takerole`);
+    await recordModAction(message.guild, { action: 'Take role', moderator: message.author, target, details: `<@&${role.id}>`, via: 'Command' });
     await message.reply({ content: `Removed role **${role.name}** from ${target.displayName}.` });
     return true;
   }

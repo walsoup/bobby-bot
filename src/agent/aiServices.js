@@ -1,4 +1,5 @@
 import { getOpenAIClient, getAIConfig } from './config.js';
+import { getGuildConfig } from '../util/storage.js';
 
 function stripThinkTags(text) {
   if (!text) return '';
@@ -128,7 +129,7 @@ export async function triageModmail({ userMessage, username = 'User', userId = '
 export async function generateChatterMessage({ messages = [], customEmojis = [], guildName = 'Server', guildId = null }) {
   const client = getOpenAIClient({}, guildId);
   const cfg = getAIConfig(guildId);
-  const personaMode = cfg?.persona_mode || 'vro';
+  const personaMode = getGuildConfig(guildId)?.persona_mode || 'vro';
 
   let personaGuide = 'You talk casually, friendly, and naturally like a real human on Discord. You are into the "vro" vibe and Mei Mei the cat.';
   if (personaMode === 'serious') {

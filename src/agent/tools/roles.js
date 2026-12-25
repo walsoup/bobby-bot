@@ -17,6 +17,7 @@ import { registerTool, identifierSchema, permissionNameSchema, hexColorSchema } 
 // Tool: list_roles (Read)
 // -------------------------------------------------------------
 registerTool({
+  group: 'roles',
   name: 'list_roles',
   description: 'Get an updated list of all server roles with their IDs, names, positions, colors, and key permissions.',
   destructive: false,
@@ -25,7 +26,7 @@ registerTool({
     properties: {},
     additionalProperties: false
   },
-  schema: z.object({}).passthrough(),
+  schema: z.looseObject({}),
   handler: async (_args, context = {}) => {
     try {
       const guild = await getGuild(context.guildId || null);
@@ -51,6 +52,7 @@ registerTool({
 // Tool: create_role
 // -------------------------------------------------------------
 registerTool({
+  group: 'roles',
   name: 'create_role',
   description: 'Create a new server role with optional color, hoist, mentionable status, and whitelisted permissions.',
   destructive: false,
@@ -94,6 +96,7 @@ registerTool({
 // Tool: edit_role
 // -------------------------------------------------------------
 registerTool({
+  group: 'roles',
   name: 'edit_role',
   description: 'Edit properties and permissions of an existing role. Cannot edit roles higher than bot highest role.',
   destructive: false,
@@ -139,6 +142,7 @@ registerTool({
 // Tool: delete_role (Destructive)
 // -------------------------------------------------------------
 registerTool({
+  group: 'roles',
   name: 'delete_role',
   description: 'Permanently delete a role.',
   destructive: true,
@@ -167,6 +171,7 @@ registerTool({
 // Tool: batch_edit_roles
 // -------------------------------------------------------------
 registerTool({
+  group: 'roles',
   name: 'batch_edit_roles',
   description: 'Edit properties (names, colors, hoist, mentionable, permissions) of multiple roles at once.',
   destructive: false,
@@ -217,6 +222,7 @@ registerTool({
 // Tool: batch_delete_roles (Destructive)
 // -------------------------------------------------------------
 registerTool({
+  group: 'roles',
   name: 'batch_delete_roles',
   description: 'Delete multiple roles at once.',
   destructive: true,
@@ -249,6 +255,7 @@ registerTool({
 // Tool: batch_create_roles
 // -------------------------------------------------------------
 registerTool({
+  group: 'roles',
   name: 'batch_create_roles',
   description: 'Create multiple server roles at once with optional colors, hoist, mentionable status, and permissions. Highly token efficient.',
   destructive: false,
@@ -301,6 +308,7 @@ registerTool({
 // Tool: assign_member_role
 // -------------------------------------------------------------
 registerTool({
+  group: 'roles',
   name: 'assign_member_role',
   description: 'Assign a role to a specific guild member.',
   destructive: false,
@@ -333,6 +341,7 @@ registerTool({
 // Tool: remove_member_role
 // -------------------------------------------------------------
 registerTool({
+  group: 'roles',
   name: 'remove_member_role',
   description: 'Remove a role from a specific guild member.',
   destructive: false,

@@ -119,10 +119,10 @@ export function safeEvaluateMath(expression) {
 
     function parseMultiplicative(depth) {
       assertDepth(depth);
-      let value = parsePower(depth);
+      let value = parseUnary(depth);
       while (isOperator('*') || isOperator('/') || isOperator('%')) {
         const op = consume().value;
-        const rhs = parsePower(depth);
+        const rhs = parseUnary(depth);
         if (op === '*') value = value * rhs;
         else if (op === '/') value = value / rhs;
         else value = value % rhs;
@@ -132,10 +132,10 @@ export function safeEvaluateMath(expression) {
 
     function parsePower(depth) {
       assertDepth(depth);
-      const base = parseUnary(depth + 1);
+      const base = parsePrimary(depth + 1);
       if (isOperator('**') || isOperator('^')) {
         consume();
-        const exponent = parsePower(depth + 1);
+        const exponent = parseUnary(depth + 1);
         if (!Number.isFinite(exponent) || Math.abs(exponent) > MAX_EXPONENT) {
           throw new Error('Exponent is too large.');
         }
@@ -151,7 +151,7 @@ export function safeEvaluateMath(expression) {
         const value = parseUnary(depth + 1);
         return op === '-' ? -value : value;
       }
-      return parsePrimary(depth);
+      return parsePower(depth);
     }
 
     function parseArgumentList(depth) {

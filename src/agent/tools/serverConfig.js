@@ -13,7 +13,11 @@ import {
   updateGuildConfig,
   setGuildModmail,
   setGuildChatter,
-  setGuildAutoChatChannel
+  setGuildAutoChatChannel,
+  getGuildModLog,
+  setGuildModLog,
+  getGuildEscalation,
+  setGuildEscalation
 } from '../../util/storage.js';
 import { resolveRoleId, resolveChannelId } from '../../discord/ops.js';
 import { registerTool, identifierSchema } from './registry.js';
@@ -22,6 +26,7 @@ import { registerTool, identifierSchema } from './registry.js';
 // Tool: configure_welcome (Carl-bot Replacement)
 // -------------------------------------------------------------
 registerTool({
+  group: 'serverConfig',
   name: 'configure_welcome',
   description: 'Configure or update the server welcome message and the welcome channel. When a new member joins, Bobby will automatically announce them in this channel with dynamic placeholders: {user}, {username}, {server}, {count}.',
   destructive: false,
@@ -85,6 +90,7 @@ registerTool({
 // Tool: configure_autorole (Carl-bot Replacement)
 // -------------------------------------------------------------
 registerTool({
+  group: 'serverConfig',
   name: 'configure_autorole',
   description: 'Configure or update the default auto-role automatically assigned to every new member when they join the server.',
   destructive: false,
@@ -168,6 +174,7 @@ registerTool({
 // Tool: get_server_config (Inspection)
 // -------------------------------------------------------------
 registerTool({
+  group: 'serverConfig',
   name: 'get_server_config',
   description: 'Retrieve the current server configuration including welcome message settings, auto-roles, and stored scratchpad memories.',
   destructive: false,
@@ -207,6 +214,8 @@ registerTool({
           role: autoRoleName,
           role_id: cfg?.autorole?.roleId || null
         },
+        mod_log_channel_id: getGuildModLog(guild.id).channelId,
+        warning_escalation: getGuildEscalation(guild.id),
         memories_count: Object.keys(cfg?.memories || {}).length,
         memory_keys: Object.keys(cfg?.memories || {})
       };
@@ -220,6 +229,7 @@ registerTool({
 // Tool: configure_modmail
 // -------------------------------------------------------------
 registerTool({
+  group: 'serverConfig',
   name: 'configure_modmail',
   description: 'Configure DM modmail forwarding to a staff channel.',
   destructive: false,
@@ -260,9 +270,94 @@ registerTool({
 });
 
 // -------------------------------------------------------------
+// Tool: configure_mod_log
+// -------------------------------------------------------------
+registerTool({
+  group: 'serverConfig',
+  name: 'configure_mod_log',
+  description: 'Set the channel where every moderation action (by staff or by Bobby) is logged, or turn the log off.',
+  destructive: false,
+  parameters: {
+    type: 'object',
+    properties: {
+      enabled: { type: 'boolean', description: 'Whether the mod log is on' },
+      channel_id: { type: 'string', description: 'Channel name, #mention, or ID (required when enabling)' }
+    },
+    required: ['enabled'],
+    additionalProperties: false
+  },
+  schema: z.object({ enabled: z.boolean(), channel_id: identifierSchema.optional() }),
+  handler: async (args, context = {}) => {
+    try {
+      const guild = context.guild || (await getGuild(context.guildId));
+      if (!args.enabled) {
+        setGuildModLog(guild.id, null);
+        return { ok: true, enabled: false };
+      }
+      if (!args.channel_id) return { ok: false, error: 'channel_id is required when enabling the mod log.' };
+      const channel = await guild.channels.fetch(await resolveChannelId(guild, args.channel_id)).catch(() => null);
+      if (!channel?.isTextBased()) return { ok: false, error: `"${args.channel_id}" is not a text channel.` };
+      setGuildModLog(guild.id, channel.id);
+      return { ok: true, enabled: true, channel: `#${channel.name}`, channel_id: channel.id };
+    } catch (err) {
+      return { ok: false, error: `Failed to configure mod log: ${err.message}` };
+    }
+  }
+});
+
+// -------------------------------------------------------------
+// Tool: configure_warning_escalation
+// -------------------------------------------------------------
+registerTool({
+  group: 'serverConfig',
+  name: 'configure_warning_escalation',
+  description: 'Replace the automatic punishments applied when a member reaches a number of warnings, e.g. 3 warnings -> 60 minute timeout, 5 warnings -> kick.',
+  destructive: false,
+  parameters: {
+    type: 'object',
+    properties: {
+      enabled: { type: 'boolean', description: 'Whether warnings escalate automatically' },
+      steps: {
+        type: 'array',
+        description: 'The complete list of steps. Omit to keep the current ones.',
+        items: {
+          type: 'object',
+          properties: {
+            warnings: { type: 'integer', description: 'Warning count that triggers this step (1-100)' },
+            action: { type: 'string', enum: ['timeout', 'kick', 'ban'] },
+            minutes: { type: 'integer', description: 'Timeout length in minutes (timeout only, default 60)' }
+          },
+          required: ['warnings', 'action']
+        }
+      }
+    },
+    required: ['enabled'],
+    additionalProperties: false
+  },
+  schema: z.object({
+    enabled: z.boolean(),
+    steps: z.array(z.object({
+      warnings: z.number().int().min(1).max(100),
+      action: z.enum(['timeout', 'kick', 'ban']),
+      minutes: z.number().int().min(1).max(40320).optional()
+    })).min(1).max(10).optional()
+  }),
+  handler: async (args, context = {}) => {
+    try {
+      const guild = context.guild || (await getGuild(context.guildId));
+      const steps = args.steps || getGuildEscalation(guild.id).steps;
+      return { ok: true, escalation: setGuildEscalation(guild.id, { enabled: args.enabled, steps }) };
+    } catch (err) {
+      return { ok: false, error: `Failed to configure escalation: ${err.message}` };
+    }
+  }
+});
+
+// -------------------------------------------------------------
 // Tool: configure_chatter
 // -------------------------------------------------------------
 registerTool({
+  group: 'serverConfig',
   name: 'configure_chatter',
   description: 'Configure random chat chatter where Bobby periodically reads recent chat context and drops a casual, natural message in the channel between specified hours.',
   destructive: false,
@@ -344,6 +439,7 @@ registerTool({
 // Tool: configure_auto_chat_channel
 // -------------------------------------------------------------
 registerTool({
+  group: 'serverConfig',
   name: 'configure_auto_chat_channel',
   description: 'Configure a dedicated text channel where Bobby automatically responds to every message without needing to be mentioned.',
   destructive: false,

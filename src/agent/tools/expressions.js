@@ -19,6 +19,7 @@ import { registerTool, identifierSchema } from './registry.js';
 // Tool: list_emojis (Read)
 // -------------------------------------------------------------
 registerTool({
+  group: 'expressions',
   name: 'list_emojis',
   description: 'List all custom emojis in the server with IDs, names, animated flags, and URLs.',
   destructive: false,
@@ -27,7 +28,7 @@ registerTool({
     properties: {},
     additionalProperties: false
   },
-  schema: z.object({}).passthrough(),
+  schema: z.looseObject({}),
   handler: async () => {
     try {
       const res = await listEmojisOp();
@@ -42,6 +43,7 @@ registerTool({
 // Tool: create_emoji
 // -------------------------------------------------------------
 registerTool({
+  group: 'expressions',
   name: 'create_emoji',
   description: 'Upload and create a new custom emoji for the server from an image URL or data URI.',
   destructive: false,
@@ -80,6 +82,7 @@ registerTool({
 // Tool: edit_emoji
 // -------------------------------------------------------------
 registerTool({
+  group: 'expressions',
   name: 'edit_emoji',
   description: 'Edit a custom emoji\'s name or restricted roles.',
   destructive: false,
@@ -118,6 +121,7 @@ registerTool({
 // Tool: delete_emoji (Destructive)
 // -------------------------------------------------------------
 registerTool({
+  group: 'expressions',
   name: 'delete_emoji',
   description: 'Permanently delete a custom emoji.',
   destructive: true,
@@ -148,6 +152,7 @@ registerTool({
 // Tool: list_stickers (Read)
 // -------------------------------------------------------------
 registerTool({
+  group: 'expressions',
   name: 'list_stickers',
   description: 'List all custom stickers in the server.',
   destructive: false,
@@ -156,7 +161,7 @@ registerTool({
     properties: {},
     additionalProperties: false
   },
-  schema: z.object({}).passthrough(),
+  schema: z.looseObject({}),
   handler: async () => {
     try {
       const res = await listStickersOp();
@@ -171,6 +176,7 @@ registerTool({
 // Tool: create_sticker
 // -------------------------------------------------------------
 registerTool({
+  group: 'expressions',
   name: 'create_sticker',
   description: 'Create a new custom sticker for the server (PNG, APNG, Lottie).',
   destructive: false,
@@ -207,6 +213,7 @@ registerTool({
 // Tool: edit_sticker
 // -------------------------------------------------------------
 registerTool({
+  group: 'expressions',
   name: 'edit_sticker',
   description: 'Edit a custom sticker\'s name, description, or tags.',
   destructive: false,
@@ -243,6 +250,7 @@ registerTool({
 // Tool: delete_sticker (Destructive)
 // -------------------------------------------------------------
 registerTool({
+  group: 'expressions',
   name: 'delete_sticker',
   description: 'Permanently delete a custom sticker.',
   destructive: true,
@@ -273,6 +281,7 @@ registerTool({
 // Tool: list_soundboard_sounds (Read)
 // -------------------------------------------------------------
 registerTool({
+  group: 'expressions',
   name: 'list_soundboard_sounds',
   description: 'List all custom soundboard sounds in the server.',
   destructive: false,
@@ -281,7 +290,7 @@ registerTool({
     properties: {},
     additionalProperties: false
   },
-  schema: z.object({}).passthrough(),
+  schema: z.looseObject({}),
   handler: async () => {
     try {
       const res = await listSoundboardSoundsOp();
@@ -296,6 +305,7 @@ registerTool({
 // Tool: create_soundboard_sound
 // -------------------------------------------------------------
 registerTool({
+  group: 'expressions',
   name: 'create_soundboard_sound',
   description: 'Upload and create a new custom soundboard sound for the guild (MP3/OGG audio up to 512KB).',
   destructive: false,
@@ -334,6 +344,7 @@ registerTool({
 // Tool: edit_soundboard_sound
 // -------------------------------------------------------------
 registerTool({
+  group: 'expressions',
   name: 'edit_soundboard_sound',
   description: 'Edit a soundboard sound\'s name, volume, or associated emoji.',
   destructive: false,
@@ -372,6 +383,7 @@ registerTool({
 // Tool: delete_soundboard_sound (Destructive)
 // -------------------------------------------------------------
 registerTool({
+  group: 'expressions',
   name: 'delete_soundboard_sound',
   description: 'Permanently delete a soundboard sound.',
   destructive: true,

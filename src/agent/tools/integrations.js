@@ -17,6 +17,7 @@ import { registerTool, identifierSchema } from './registry.js';
 // Tool: list_automod_rules (Read)
 // -------------------------------------------------------------
 registerTool({
+  group: 'integrations',
   name: 'list_automod_rules',
   description: 'List all auto-moderation rules configured in the server.',
   destructive: false,
@@ -25,7 +26,7 @@ registerTool({
     properties: {},
     additionalProperties: false
   },
-  schema: z.object({}).passthrough(),
+  schema: z.looseObject({}),
   handler: async () => {
     try {
       const res = await listAutomodRulesOp();
@@ -40,6 +41,7 @@ registerTool({
 // Tool: create_automod_rule
 // -------------------------------------------------------------
 registerTool({
+  group: 'integrations',
   name: 'create_automod_rule',
   description: 'Create an Auto-Moderation rule (e.g. blocking forbidden words, regex patterns, anti-spam, or mention spam).',
   destructive: false,
@@ -126,6 +128,7 @@ registerTool({
 // Tool: edit_automod_rule
 // -------------------------------------------------------------
 registerTool({
+  group: 'integrations',
   name: 'edit_automod_rule',
   description: 'Edit an existing Auto-Moderation rule\'s name, status, filters, actions, or exemptions.',
   destructive: false,
@@ -185,6 +188,7 @@ registerTool({
 // Tool: delete_automod_rule (Destructive)
 // -------------------------------------------------------------
 registerTool({
+  group: 'integrations',
   name: 'delete_automod_rule',
   description: 'Permanently delete an Auto-Moderation rule.',
   destructive: true,
@@ -215,6 +219,7 @@ registerTool({
 // Tool: list_webhooks (Read)
 // -------------------------------------------------------------
 registerTool({
+  group: 'integrations',
   name: 'list_webhooks',
   description: 'List webhooks in the server or for a specific channel.',
   destructive: false,
@@ -242,6 +247,7 @@ registerTool({
 // Tool: create_webhook
 // -------------------------------------------------------------
 registerTool({
+  group: 'integrations',
   name: 'create_webhook',
   description: 'Create a new webhook for a text/announcement channel to enable external bot or API integrations.',
   destructive: false,
@@ -276,6 +282,7 @@ registerTool({
 // Tool: edit_webhook
 // -------------------------------------------------------------
 registerTool({
+  group: 'integrations',
   name: 'edit_webhook',
   description: 'Edit a webhook\'s name, avatar, or move it to a different channel.',
   destructive: false,
@@ -312,6 +319,7 @@ registerTool({
 // Tool: delete_webhook (Destructive)
 // -------------------------------------------------------------
 registerTool({
+  group: 'integrations',
   name: 'delete_webhook',
   description: 'Permanently delete a webhook.',
   destructive: true,
@@ -342,6 +350,7 @@ registerTool({
 // Tool: send_webhook_message
 // -------------------------------------------------------------
 registerTool({
+  group: 'integrations',
   name: 'send_webhook_message',
   description: 'Send a message through a webhook with custom display name and avatar.',
   destructive: false,
@@ -376,6 +385,7 @@ registerTool({
 // Tool: list_integrations (Read)
 // -------------------------------------------------------------
 registerTool({
+  group: 'integrations',
   name: 'list_integrations',
   description: 'List active integrations, bots, and connected apps in the server.',
   destructive: false,
@@ -384,7 +394,7 @@ registerTool({
     properties: {},
     additionalProperties: false
   },
-  schema: z.object({}).passthrough(),
+  schema: z.looseObject({}),
   handler: async () => {
     try {
       const res = await listIntegrationsOp();

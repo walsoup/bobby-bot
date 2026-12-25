@@ -14,6 +14,7 @@ import { registerTool, identifierSchema } from './registry.js';
 // Tool: send_message
 // -------------------------------------------------------------
 registerTool({
+  group: 'messages',
   name: 'send_message',
   description: 'Send a message to a text channel, e.g. for server rules, welcome info, or category guides. Optionally pin the message.',
   destructive: false,
@@ -46,6 +47,7 @@ registerTool({
 // Tool: batch_send_messages
 // -------------------------------------------------------------
 registerTool({
+  group: 'messages',
   name: 'batch_send_messages',
   description: 'Send multiple messages to one or more text channels in a single command (e.g. posting server rules, welcome text, category guides). Highly token efficient.',
   destructive: false,
@@ -90,6 +92,7 @@ registerTool({
 // Tool: get_channel_messages (Read)
 // -------------------------------------------------------------
 registerTool({
+  group: 'messages',
   name: 'get_channel_messages',
   description: 'Read recent message history in a channel to analyze user activity, verify bot posts, or inspect discussions.',
   destructive: false,
@@ -126,6 +129,7 @@ registerTool({
 // Tool: edit_message
 // -------------------------------------------------------------
 registerTool({
+  group: 'messages',
   name: 'edit_message',
   description: 'Edit a previously sent message in a channel (e.g. updating server rules, welcome banners, or category guides).',
   destructive: false,
@@ -158,6 +162,7 @@ registerTool({
 // Tool: delete_message (Destructive)
 // -------------------------------------------------------------
 registerTool({
+  group: 'messages',
   name: 'delete_message',
   description: 'Permanently delete a specific message from a channel.',
   destructive: true,
@@ -190,6 +195,7 @@ registerTool({
 // Tool: purge_messages (Destructive)
 // -------------------------------------------------------------
 registerTool({
+  group: 'messages',
   name: 'purge_messages',
   description: 'Bulk delete multiple messages (2-100) in a channel, optionally filtering by author or bot-only.',
   destructive: true,
@@ -226,6 +232,7 @@ registerTool({
 // Tool: pin_message
 // -------------------------------------------------------------
 registerTool({
+  group: 'messages',
   name: 'pin_message',
   description: 'Pin or unpin a message in a text channel.',
   destructive: false,
@@ -258,6 +265,7 @@ registerTool({
 // Tool: finish
 // -------------------------------------------------------------
 registerTool({
+  group: 'messages',
   name: 'finish',
   description: 'Call this tool when all requested actions are complete, providing a concise final summary for Discord.',
   destructive: false,
@@ -281,6 +289,7 @@ registerTool({
 // Tool: read_channel_history (Safe Read-Only, bound to current channel or ViewChannel+ReadMessageHistory)
 // -------------------------------------------------------------
 registerTool({
+  group: 'messages',
   name: 'read_channel_history',
   description: 'Read older messages in the current channel (beyond the default 25 attached messages) if you need more context to answer a question or summarize an earlier conversation. Pass before_id to paginate further back.',
   destructive: false,

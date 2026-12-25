@@ -21,6 +21,17 @@ import { isStaffMember } from '../../agent/tools.js';
 import { resolveGiveaway } from '../client.js';
 import { isOwnerAdminOrManageGuild } from './shared.js';
 
+const UNKNOWN_CHANNEL = 10003;
+const TICKET_STAFF_PERMISSIONS = [
+  PermissionFlagsBits.ManageGuild,
+  PermissionFlagsBits.ModerateMembers,
+  PermissionFlagsBits.KickMembers,
+  PermissionFlagsBits.BanMembers
+];
+// More mentions than this would not fit in the announcement.
+const MAX_GIVEAWAY_WINNERS = 50;
+const ticketsBeingOpened = new Set();
+
 export async function handleCommunityCommand({ message, client, cmd, args, rest }) {
   // !tags / !taglist
   if (cmd === 'tags' || cmd === 'taglist') {
@@ -261,6 +272,17 @@ export async function handleCommunityCommand({ message, client, cmd, args, rest 
   // !ticket [reason]
   if (cmd === 'ticket' || cmd === 'newticket') {
     const reason = rest || 'General Assistance';
+    const openTickets = Object.values(getGuildTickets(message.guild.id).active || {}).filter((t) => t.userId === message.author.id);
+    for (const ticket of openTickets) {
+      const channel = await message.guild.channels.fetch(ticket.channelId).catch((err) => (err.code === UNKNOWN_CHANNEL ? null : ticket));
+      if (channel) {
+        await message.reply({ content: `You already have an open ticket: <#${ticket.channelId}>. Close it with \`!close\` first.` });
+        return true;
+      }
+      closeGuildTicket(message.guild.id, ticket.channelId); // Channel was deleted by hand
+    }
+    if (ticketsBeingOpened.has(message.author.id)) return true;
+    ticketsBeingOpened.add(message.author.id);
     try {
       const cleanName = message.author.username.replace(/[^a-zA-Z0-9]/g, '').slice(0, 15) || 'user';
       const chName = `ticket-${cleanName.toLowerCase()}`;
@@ -280,6 +302,21 @@ export async function handleCommunityCommand({ message, client, cmd, args, rest 
         overwrites.push({
           id: clientMember.id,
           allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.ManageChannels, PermissionFlagsBits.ManageMessages]
+        });
+      }
+
+      // Administrators see every channel anyway, so only the other mod roles need access.
+      const staffRoles = [...(message.guild.roles.cache?.values() || [])].filter(
+        (role) =>
+          role.id !== message.guild.id &&
+          !role.managed &&
+          !role.permissions.has(PermissionFlagsBits.Administrator) &&
+          TICKET_STAFF_PERMISSIONS.some((flag) => role.permissions.has(flag))
+      );
+      for (const role of staffRoles.slice(0, 20)) {
+        overwrites.push({
+          id: role.id,
+          allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.ReadMessageHistory]
         });
       }
 
@@ -310,6 +347,8 @@ export async function handleCommunityCommand({ message, client, cmd, args, rest 
       await message.reply({ content: `Created your support ticket: <#${ticketChannel.id}>.` });
     } catch (err) {
       await message.reply({ content: `Failed to create ticket: ${err.message}` });
+    } finally {
+      ticketsBeingOpened.delete(message.author.id);
     }
     return true;
   }
@@ -381,7 +420,7 @@ export async function handleCommunityCommand({ message, client, cmd, args, rest 
     const winnersCount = parseInt(args[2], 10);
     const prize = args.slice(3).join(' ').trim();
 
-    if (!timeStr || isNaN(winnersCount) || winnersCount < 1 || !prize) {
+    if (!timeStr || isNaN(winnersCount) || winnersCount < 1 || winnersCount > MAX_GIVEAWAY_WINNERS || !prize) {
       await message.reply({ content: 'Usage: `!gway <time> <winners_count> <prize>` (e.g. `!gway 1h 1 Discord Nitro`, `!gway 30m 2 Steam Key`)' });
       return true;
     }
@@ -404,7 +443,7 @@ export async function handleCommunityCommand({ message, client, cmd, args, rest 
     const endsAt = Date.now() + delayMs;
     const embed = new EmbedBuilder()
       .setColor('#5865F2')
-      .setTitle(`Giveaway: ${prize}`)
+      .setTitle(`Giveaway: ${prize}`.slice(0, 256))
       .setDescription(`React with 🎉 to enter!\n\n**Winners:** ${winnersCount}\n**Ends:** <t:${Math.floor(endsAt / 1000)}:R> (<t:${Math.floor(endsAt / 1000)}:f>)\n**Hosted by:** ${message.author}`)
       .setFooter({ text: `${winnersCount} winner(s) • Ends` })
       .setTimestamp(endsAt);
@@ -443,8 +482,17 @@ export async function handleCommunityCommand({ message, client, cmd, args, rest 
       await message.reply({ content: `Giveaway with message ID "${msgId}" was not found.` });
       return true;
     }
-    await resolveGiveaway(client, { ...gway, guildId: message.guild.id });
-    await message.reply({ content: `Rerolled giveaway for **${gway.prize}**!` });
+    if (!gway.ended) {
+      await message.reply({ content: 'That giveaway is still running.' });
+      return true;
+    }
+    const winners = await resolveGiveaway(client, { ...gway, guildId: message.guild.id }, { reroll: true });
+    const outcome = !winners
+      ? 'Could not reach that giveaway message.'
+      : winners.length === 0
+        ? 'Nobody else entered, so there is no one left to draw.'
+        : `Rerolled giveaway for **${gway.prize}**!`;
+    await message.reply({ content: outcome });
     return true;
   }
 

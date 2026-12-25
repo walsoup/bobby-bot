@@ -24,6 +24,7 @@ import { registerTool, identifierSchema, permissionNameSchema } from './registry
 // Tool: get_guild_snapshot (Read)
 // -------------------------------------------------------------
 registerTool({
+  group: 'channels',
   name: 'get_guild_snapshot',
   description: 'Retrieve a compact, token-efficient snapshot of the entire guild structure, including roles, categories, channels, and non-default permission overwrites. Call this first before planning or modifying anything.',
   destructive: false,
@@ -32,7 +33,7 @@ registerTool({
     properties: {},
     additionalProperties: false
   },
-  schema: z.object({}).passthrough(),
+  schema: z.looseObject({}),
   handler: async (_args, context = {}) => {
     try {
       const snapshot = await getSnapshot(context.guildId || null, context.member || null);
@@ -47,6 +48,7 @@ registerTool({
 // Tool: create_category
 // -------------------------------------------------------------
 registerTool({
+  group: 'channels',
   name: 'create_category',
   description: 'Create a new channel category. Can optionally be made private with initial role access.',
   destructive: false,
@@ -85,6 +87,7 @@ registerTool({
 // Tool: create_channel
 // -------------------------------------------------------------
 registerTool({
+  group: 'channels',
   name: 'create_channel',
   description: 'Create a new text, voice, announcement, forum, or stage channel. Announcement/forum/stage channels require the Community feature.',
   destructive: false,
@@ -129,6 +132,7 @@ registerTool({
 // Tool: edit_channel
 // -------------------------------------------------------------
 registerTool({
+  group: 'channels',
   name: 'edit_channel',
   description: 'Edit properties of an existing channel (name, topic, slowmode, nsfw).',
   destructive: false,
@@ -165,6 +169,7 @@ registerTool({
 // Tool: delete_channel (Destructive)
 // -------------------------------------------------------------
 registerTool({
+  group: 'channels',
   name: 'delete_channel',
   description: 'Permanently delete a channel or category.',
   destructive: true,
@@ -193,6 +198,7 @@ registerTool({
 // Tool: move_channel
 // -------------------------------------------------------------
 registerTool({
+  group: 'channels',
   name: 'move_channel',
   description: 'Move a channel into a category (or uncategorized) and set its position.',
   destructive: false,
@@ -228,6 +234,7 @@ registerTool({
 // Tool: reorder_channels
 // -------------------------------------------------------------
 registerTool({
+  group: 'channels',
   name: 'reorder_channels',
   description: 'Reorder multiple channels at once within a category or at the root level.',
   destructive: false,
@@ -265,6 +272,7 @@ registerTool({
 // Tool: set_channel_permissions
 // -------------------------------------------------------------
 registerTool({
+  group: 'channels',
   name: 'set_channel_permissions',
   description: 'Set explicit permission overwrites on a channel or category for a specific role or member. Prefer setting on categories so channels inherit.',
   destructive: false,
@@ -309,6 +317,7 @@ registerTool({
 // Tool: batch_edit_channels
 // -------------------------------------------------------------
 registerTool({
+  group: 'channels',
   name: 'batch_edit_channels',
   description: 'Edit properties (names, topics, slowmode, nsfw) of multiple channels at once in a single command.',
   destructive: false,
@@ -357,6 +366,7 @@ registerTool({
 // Tool: batch_delete_channels (Destructive)
 // -------------------------------------------------------------
 registerTool({
+  group: 'channels',
   name: 'batch_delete_channels',
   description: 'Delete multiple channels or categories at once.',
   destructive: true,
@@ -389,6 +399,7 @@ registerTool({
 // Tool: batch_move_channels
 // -------------------------------------------------------------
 registerTool({
+  group: 'channels',
   name: 'batch_move_channels',
   description: 'Move, reparent, and position multiple channels at once in a single command.',
   destructive: false,
@@ -433,6 +444,7 @@ registerTool({
 // Tool: batch_create_categories
 // -------------------------------------------------------------
 registerTool({
+  group: 'channels',
   name: 'batch_create_categories',
   description: 'Create multiple channel categories at once in a single command. Reduces token use and turn overhead.',
   destructive: false,
@@ -484,6 +496,7 @@ registerTool({
 // Tool: batch_create_channels
 // -------------------------------------------------------------
 registerTool({
+  group: 'channels',
   name: 'batch_create_channels',
   description: 'Create multiple channels at once in a single command. Reduces token use and turn overhead.',
   destructive: false,
@@ -540,6 +553,7 @@ registerTool({
 // Tool: batch_set_channel_permissions
 // -------------------------------------------------------------
 registerTool({
+  group: 'channels',
   name: 'batch_set_channel_permissions',
   description: 'Set explicit permission overwrites on multiple channels or categories for roles or members in a single command. Highly token efficient.',
   destructive: false,
@@ -596,6 +610,7 @@ registerTool({
 // Tool: batch_create_structure (All-in-one full server deployment)
 // -------------------------------------------------------------
 registerTool({
+  group: 'channels',
   name: 'batch_create_structure',
   description: 'Deploy an entire Discord server layout in a single high-efficiency command. Creates all specified roles, categories, and channels at once with proper permissions and relationships.',
   destructive: false,
@@ -710,6 +725,7 @@ registerTool({
 // Tool: edit_guild
 // -------------------------------------------------------------
 registerTool({
+  group: 'channels',
   name: 'edit_guild',
   description: 'Edit server name, visual assets (icon, banner, splash), description, vanity URL code, system channel, rules channel, AFK channel/timeout, verification level, or moderation settings.',
   destructive: false,

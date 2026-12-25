@@ -40,6 +40,7 @@ function visibleMemoriesForContext(guildId, context = {}) {
 // Tool: save_memory (Persistent Scratchpad)
 // -------------------------------------------------------------
 registerTool({
+  group: 'memory',
   name: 'save_memory',
   description: 'Save a key-value fact, note, or piece of server information to Bobby’s persistent scratchpad memory for this server. Use scope "staff" for staff-only facts saved from private channels; defaults to "staff" in private channels and "public" elsewhere.',
   destructive: false,
@@ -81,6 +82,7 @@ registerTool({
 // Tool: recall_memory (Persistent Scratchpad - Available to all members)
 // -------------------------------------------------------------
 registerTool({
+  group: 'memory',
   name: 'recall_memory',
   description: 'Search or retrieve saved facts, notes, or server information from Bobby’s scratchpad memory.',
   destructive: false,
@@ -138,6 +140,7 @@ registerTool({
 // Tool: forget_memory (Persistent Scratchpad)
 // -------------------------------------------------------------
 registerTool({
+  group: 'memory',
   name: 'forget_memory',
   description: 'Delete a fact, note, or key from Bobby’s scratchpad memory for this server.',
   destructive: false,
@@ -172,6 +175,7 @@ registerTool({
 // Tool: list_memories (Persistent Scratchpad - Available to all members)
 // -------------------------------------------------------------
 registerTool({
+  group: 'memory',
   name: 'list_memories',
   description: 'List all saved memory keys and facts currently stored in Bobby’s scratchpad for this server.',
   destructive: false,

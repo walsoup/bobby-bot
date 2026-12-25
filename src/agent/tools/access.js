@@ -70,6 +70,7 @@ export const TOOL_REQUIRED_PERMS = {
   batch_create_structure: ['Administrator'],
 
   // Member moderation
+  warn_member: ['ModerateMembers'],
   timeout_member: ['ModerateMembers'],
   kick_member: ['KickMembers'],
   ban_member: ['BanMembers'],
@@ -132,6 +133,8 @@ export const TOOL_REQUIRED_PERMS = {
   summarize_channel: ['ReadMessageHistory', 'ManageMessages'],
   translate_message: ['ReadMessageHistory'],
   configure_modmail: ['ManageGuild'],
+  configure_mod_log: ['ManageGuild'],
+  configure_warning_escalation: ['Administrator'],
   configure_chatter: ['ManageGuild'],
   configure_auto_chat_channel: ['ManageGuild']
 };

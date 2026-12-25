@@ -1,14 +1,83 @@
 import { EmbedBuilder, PermissionFlagsBits } from 'discord.js';
 import {
+  getGuildModLog,
+  setGuildModLog,
+  getGuildEscalation,
+  setGuildEscalation,
+  ESCALATION_ACTIONS,
   getGuildWarnings,
-  addGuildWarning,
   clearGuildWarnings,
   setGuildLockdown,
   getGuildLockdown
 } from '../../util/storage.js';
 import { isStaffMember, isOwnerOrAdmin } from '../../agent/tools.js';
+import { recordModAction } from '../modlog.js';
+import { describeStep, warnMember } from '../warnings.js';
+import { isOwnerAdminOrManageGuild, moderationBlock } from './shared.js';
 
 export async function handleModerationCommand({ message, client, cmd, args, rest }) {
+  const record = (action, fields = {}) =>
+    recordModAction(message.guild, { action, moderator: message.author, via: 'Command', ...fields });
+
+  // !modlog <#channel | off>  (with a member mention it shows their history, below)
+  if (cmd === 'modlog' && !message.mentions.members?.first()) {
+    if (!isOwnerAdminOrManageGuild(message.member, message.guild, client)) {
+      await message.reply({ content: 'You need `ManageGuild` permission to configure the mod log.' });
+      return true;
+    }
+    if (args[1]?.toLowerCase() === 'off') {
+      await record('Mod log disabled');
+      setGuildModLog(message.guild.id, null);
+      await message.reply({ content: 'Mod log turned off.' });
+      return true;
+    }
+    const channel = message.mentions.channels?.first();
+    if (!channel) {
+      const { channelId } = getGuildModLog(message.guild.id);
+      await message.reply({
+        content: `Mod log: ${channelId ? `<#${channelId}>` : 'off'}\nUsage: \`!modlog #channel\`, \`!modlog off\`, or \`!modlog @member\` for their history.`
+      });
+      return true;
+    }
+    const permissions = channel.permissionsFor?.(message.guild.members.me);
+    if (!channel.isTextBased?.() || (permissions && !permissions.has([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.EmbedLinks]))) {
+      await message.reply({ content: `I need to be able to send messages and embeds in <#${channel.id}>.` });
+      return true;
+    }
+    setGuildModLog(message.guild.id, channel.id);
+    await record('Mod log enabled');
+    await message.reply({ content: `Mod actions will be logged in <#${channel.id}>.` });
+    return true;
+  }
+
+  // !escalation [set <warnings> <timeout|kick|ban> [minutes] | remove <warnings> | on | off]
+  if (cmd === 'escalation') {
+    if (!isOwnerOrAdmin(message.member, message.guild, client)) {
+      await message.reply({ content: 'Only the Server Owner or an Administrator can configure warning escalation.' });
+      return true;
+    }
+    const current = getGuildEscalation(message.guild.id);
+    const sub = args[1]?.toLowerCase();
+    const warnings = parseInt(args[2], 10);
+    let updated = null;
+    if (sub === 'on' || sub === 'off') {
+      updated = { ...current, enabled: sub === 'on' };
+    } else if (sub === 'remove' && warnings) {
+      updated = { ...current, steps: current.steps.filter((step) => step.warnings !== warnings) };
+    } else if (sub === 'set' && warnings >= 1 && warnings <= 100 && ESCALATION_ACTIONS.includes(args[3]?.toLowerCase())) {
+      const step = { warnings, action: args[3].toLowerCase(), minutes: parseInt(args[4], 10) };
+      updated = { enabled: true, steps: [...current.steps, step] };
+    }
+    const shown = updated ? setGuildEscalation(message.guild.id, updated) : current;
+    if (updated) await record('Warning escalation changed', { details: message.content });
+    const steps = shown.steps.map((step) => `• ${step.warnings} warnings: ${describeStep(step)}`).join('\n') || 'No steps set.';
+    await message.reply({
+      content: `**Warning escalation: ${shown.enabled ? 'on' : 'off'}**\n${steps}` +
+        (updated ? '' : '\nUsage: `!escalation set <warnings> <timeout|kick|ban> [minutes]`, `!escalation remove <warnings>`, `!escalation on|off`')
+    });
+    return true;
+  }
+
   // !unban <id> [reason]
   if (cmd === 'unban') {
     if (!message.member.permissions.has(PermissionFlagsBits.BanMembers)) {
@@ -23,6 +92,7 @@ export async function handleModerationCommand({ message, client, cmd, args, rest
     const reason = args.slice(2).join(' ') || `Unbanned by ${message.author.tag}`;
     try {
       await message.guild.bans.remove(targetId, reason);
+      await record('Unban', { target: { id: targetId }, reason });
       await message.reply({ content: `Unbanned user ID \`${targetId}\`. Reason: ${reason}` });
     } catch (err) {
       await message.reply({ content: `Failed to unban user: ${err.message}` });
@@ -41,9 +111,15 @@ export async function handleModerationCommand({ message, client, cmd, args, rest
       await message.reply({ content: 'Usage: `!untimeout <@member> [reason]`' });
       return true;
     }
+    const blocked = moderationBlock(message, target, 'remove the timeout of', 'moderatable');
+    if (blocked) {
+      await message.reply({ content: blocked });
+      return true;
+    }
     const reason = args.slice(2).join(' ') || `Timeout removed by ${message.author.tag}`;
     try {
       await target.timeout(null, reason);
+      await record('Untimeout', { target, reason });
       await message.reply({ content: `Removed timeout for ${target.displayName}.` });
     } catch (err) {
       await message.reply({ content: `Failed to remove timeout: ${err.message}` });
@@ -75,6 +151,7 @@ export async function handleModerationCommand({ message, client, cmd, args, rest
     try {
       const finalNick = (newNick.toLowerCase() === 'reset' || !newNick) ? null : newNick.slice(0, 32);
       await target.setNickname(finalNick, `Changed by ${message.author.tag}`);
+      await record('Nickname change', { target, details: finalNick || 'Reset' });
       await message.reply({ content: finalNick ? `Changed nickname of ${target.user.tag} to **${finalNick}**.` : `Reset nickname of ${target.user.tag}.` });
     } catch (err) {
       await message.reply({ content: `Failed to change nickname: ${err.message}` });
@@ -109,6 +186,7 @@ export async function handleModerationCommand({ message, client, cmd, args, rest
         reason: `Softban: ${reason}`
       });
       await message.guild.bans.remove(target.id, 'Softban automatic unban');
+      await record('Softban', { target, reason, details: 'Deleted 7 days of messages' });
       await message.reply({ content: `Softbanned ${target.user.tag}. Messages from past 7 days deleted.` });
     } catch (err) {
       await message.reply({ content: `Failed to softban: ${err.message}` });
@@ -139,8 +217,8 @@ export async function handleModerationCommand({ message, client, cmd, args, rest
       );
 
     if (warns.length > 0) {
-      const list = warns.slice(0, 10).map((w, idx) => `${idx + 1}. \`${new Date(w.timestamp).toLocaleDateString()}\` by <@${w.moderatorId}>: ${w.reason}`).join('\n');
-      embed.addFields({ name: 'Recent Infractions', value: list + (warns.length > 10 ? `\n*...and ${warns.length - 10} more*` : ''), inline: false });
+      const list = warns.slice(-5).map((w, idx) => `${Math.max(warns.length - 5, 0) + idx + 1}. \`${new Date(w.timestamp).toLocaleDateString()}\` by <@${w.moderatorId}>: ${String(w.reason).slice(0, 140)}`).join('\n');
+      embed.addFields({ name: 'Recent Infractions', value: list + (warns.length > 5 ? `\n*...and ${warns.length - 5} older*` : ''), inline: false });
     }
 
     await message.reply({ embeds: [embed] });
@@ -165,7 +243,9 @@ export async function handleModerationCommand({ message, client, cmd, args, rest
         } catch (_) {}
       }
     }
-    setGuildLockdown(message.guild.id, lockedIds);
+    // Running it twice must not forget the channels locked the first time.
+    setGuildLockdown(message.guild.id, [...new Set([...getGuildLockdown(message.guild.id), ...lockedIds])]);
+    await record('Server lockdown', { details: `${lockedIds.length} channel(s) locked` });
     await message.reply({ content: `**Server Lockdown Initiated**: Locked ${lockedIds.length} public channel(s). Run \`!unlockall\` when the emergency is resolved.` });
     return true;
   }
@@ -191,6 +271,7 @@ export async function handleModerationCommand({ message, client, cmd, args, rest
       }
     }
     setGuildLockdown(message.guild.id, []);
+    await record('Lockdown lifted', { details: `${unlockedCount} channel(s) unlocked` });
     await message.reply({ content: `**Server Lockdown Lifted**: Unlocked ${unlockedCount} channel(s).` });
     return true;
   }
@@ -206,6 +287,7 @@ export async function handleModerationCommand({ message, client, cmd, args, rest
       await targetChannel.permissionOverwrites.edit(message.guild.roles.everyone, {
         ViewChannel: false
       });
+      await record('Hide channel', { target: `<#${targetChannel.id}>` });
       await message.reply({ content: `Hidden #${targetChannel.name} from @everyone.` });
     } catch (err) {
       await message.reply({ content: `Failed to hide channel: ${err.message}` });
@@ -224,6 +306,7 @@ export async function handleModerationCommand({ message, client, cmd, args, rest
       await targetChannel.permissionOverwrites.edit(message.guild.roles.everyone, {
         ViewChannel: null
       });
+      await record('Unhide channel', { target: `<#${targetChannel.id}>` });
       await message.reply({ content: `Unhidden #${targetChannel.name} for @everyone.` });
     } catch (err) {
       await message.reply({ content: `Failed to unhide channel: ${err.message}` });
@@ -246,6 +329,7 @@ export async function handleModerationCommand({ message, client, cmd, args, rest
       });
 
       await ch.delete(`Nuked by ${message.author.tag}`);
+      await record('Nuke channel', { target: `#${ch.name}` });
       await cloned.setPosition(position).catch(() => null);
       await cloned.send({ content: `Channel was nuked by <@${message.author.id}>.` });
     } catch (err) {
@@ -264,6 +348,7 @@ export async function handleModerationCommand({ message, client, cmd, args, rest
       await message.channel.permissionOverwrites.edit(message.guild.roles.everyone, {
         SendMessages: false
       });
+      await record('Lock channel', { target: `<#${message.channel.id}>` });
       await message.reply({ content: `Locked #${message.channel.name}. Members cannot send messages here.` });
     } catch (err) {
       await message.reply({ content: `Failed to lock channel: ${err.message}` });
@@ -281,6 +366,7 @@ export async function handleModerationCommand({ message, client, cmd, args, rest
       await message.channel.permissionOverwrites.edit(message.guild.roles.everyone, {
         SendMessages: null
       });
+      await record('Unlock channel', { target: `<#${message.channel.id}>` });
       await message.reply({ content: `Unlocked #${message.channel.name}.` });
     } catch (err) {
       await message.reply({ content: `Failed to unlock channel: ${err.message}` });
@@ -300,12 +386,13 @@ export async function handleModerationCommand({ message, client, cmd, args, rest
       await message.reply({ content: 'Usage: `!warn <@member> [reason]`' });
       return true;
     }
-    const warns = addGuildWarning(message.guild.id, target.id, {
-      reason,
-      moderatorId: message.author.id,
-      timestamp: Date.now()
-    });
-    await message.reply({ content: `Warned ${target.displayName} (Total warnings: **${warns.length}**). Reason: ${reason}` });
+    const blocked = target.user?.bot ? 'Bots cannot be warned.' : moderationBlock(message, target, 'warn');
+    if (blocked) {
+      await message.reply({ content: blocked });
+      return true;
+    }
+    const { count, note } = await warnMember({ guild: message.guild, target, moderator: message.author, reason, via: 'Command' });
+    await message.reply({ content: `Warned ${target.displayName} (Total warnings: **${count}**). Reason: ${reason}${note ? `\n${note}` : ''}` });
     return true;
   }
 
@@ -329,7 +416,7 @@ export async function handleModerationCommand({ message, client, cmd, args, rest
     const embed = new EmbedBuilder()
       .setColor('#5865F2')
       .setTitle(`Warnings for ${target.displayName} (${warns.length})`)
-      .setDescription(lines.join('\n'));
+      .setDescription(lines.slice(-15).join('\n').slice(0, 4096));
     await message.reply({ embeds: [embed] });
     return true;
   }
@@ -345,7 +432,12 @@ export async function handleModerationCommand({ message, client, cmd, args, rest
       await message.reply({ content: 'Usage: `!clearwarns <@member>`' });
       return true;
     }
+    if (target.id === message.member.id && !isOwnerOrAdmin(message.member, message.guild, client)) {
+      await message.reply({ content: 'You cannot clear your own warnings.' });
+      return true;
+    }
     const count = clearGuildWarnings(message.guild.id, target.id);
+    await record('Clear warnings', { target, details: `${count} removed` });
     await message.reply({ content: `Cleared **${count}** warning(s) for ${target.displayName}.` });
     return true;
   }
@@ -423,6 +515,10 @@ export async function handleModerationCommand({ message, client, cmd, args, rest
       await message.reply({ content: 'You do not have access to view that channel.' });
       return true;
     }
+    if (callerPerms && !callerPerms.has(PermissionFlagsBits.SendMessages)) {
+      await message.reply({ content: 'You cannot send messages in that channel, so I will not do it for you.' });
+      return true;
+    }
 
     // Permission check: bot must be able to send messages in target channel
     const botUser = client?.user;
@@ -438,13 +534,14 @@ export async function handleModerationCommand({ message, client, cmd, args, rest
     );
     const allowedMentions = canMentionEveryone
       ? { parse: ['users', 'roles', 'everyone'] }
-      : { parse: ['users', 'roles'] };
+      : { parse: ['users'] };
 
     const payload = { allowedMentions };
     if (messageText) payload.content = messageText;
     if (attachments.length > 0) payload.files = attachments;
 
     await targetChannel.send(payload);
+    await record('Say', { target: `<#${targetChannel.id}>`, details: messageText });
 
     if (targetChannel.id === message.channel.id) {
       await message.delete().catch(() => null);
@@ -468,6 +565,7 @@ export async function handleModerationCommand({ message, client, cmd, args, rest
     try {
       await message.delete().catch(() => null);
       const deleted = await message.channel.bulkDelete(count, true);
+      await record('Purge messages', { target: `<#${message.channel.id}>`, details: `${deleted.size} message(s)` });
       const msg = await message.channel.send(`Cleared **${deleted.size}** messages.`);
       setTimeout(() => msg.delete().catch(() => null), 3000);
     } catch (err) {
@@ -484,16 +582,23 @@ export async function handleModerationCommand({ message, client, cmd, args, rest
     }
     const target = message.mentions.members?.first();
     const mins = parseInt(args[2], 10);
-    if (!target || isNaN(mins) || mins < 1) {
-      await message.reply({ content: 'Usage: `!timeout <@member> <minutes> [reason]`' });
+    if (!target || isNaN(mins) || mins < 1 || mins > 40320) {
+      await message.reply({ content: 'Usage: `!timeout <@member> <minutes> [reason]` (up to 40320 minutes = 28 days)' });
       return true;
     }
-    if (!target.moderatable || message.member.roles.highest.position <= target.roles.highest.position) {
-      await message.reply({ content: `Cannot timeout ${target.displayName} due to role hierarchy.` });
+    const blocked = moderationBlock(message, target, 'timeout', 'moderatable');
+    if (blocked) {
+      await message.reply({ content: blocked });
       return true;
     }
     const reason = args.slice(3).join(' ') || 'Moderator timeout';
-    await target.timeout(mins * 60 * 1000, reason);
+    try {
+      await target.timeout(mins * 60 * 1000, reason);
+    } catch (err) {
+      await message.reply({ content: `Failed to timeout ${target.displayName}: ${err.message}` });
+      return true;
+    }
+    await record('Timeout', { target, reason, details: `${mins} minute(s)` });
     await message.reply({ content: `Timed out ${target} for **${mins}** minute(s). Reason: ${reason}` });
     return true;
   }
@@ -509,12 +614,19 @@ export async function handleModerationCommand({ message, client, cmd, args, rest
       await message.reply({ content: 'Usage: `!kick <@member> [reason]`' });
       return true;
     }
-    if (!target.kickable || message.member.roles.highest.position <= target.roles.highest.position) {
-      await message.reply({ content: `Cannot kick ${target.displayName} due to role hierarchy.` });
+    const blocked = moderationBlock(message, target, 'kick', 'kickable');
+    if (blocked) {
+      await message.reply({ content: blocked });
       return true;
     }
     const reason = args.slice(2).join(' ') || 'Moderator kick';
-    await target.kick(reason);
+    try {
+      await target.kick(reason);
+    } catch (err) {
+      await message.reply({ content: `Failed to kick ${target.displayName}: ${err.message}` });
+      return true;
+    }
+    await record('Kick', { target, reason });
     await message.reply({ content: `Kicked ${target.user.tag}. Reason: ${reason}` });
     return true;
   }
@@ -526,16 +638,36 @@ export async function handleModerationCommand({ message, client, cmd, args, rest
       return true;
     }
     const target = message.mentions.members?.first();
-    if (!target) {
-      await message.reply({ content: 'Usage: `!ban <@member> [reason]`' });
+    const outsiderId = !target && args[1]?.match(/^(?:<@!?)?(\d{17,20})>?$/)?.[1];
+    if (outsiderId && !(await message.guild.members.fetch(outsiderId).catch(() => null))) {
+      // Not in the server (e.g. left before the ban), so there is no role hierarchy to check.
+      const reason = args.slice(2).join(' ') || 'Moderator ban';
+      try {
+        await message.guild.members.ban(outsiderId, { reason });
+        await record('Ban', { target: { id: outsiderId }, reason, details: 'Not in the server' });
+        await message.reply({ content: `Banned user ID \`${outsiderId}\`. Reason: ${reason}` });
+      } catch (err) {
+        await message.reply({ content: `Failed to ban user: ${err.message}` });
+      }
       return true;
     }
-    if (!target.bannable || message.member.roles.highest.position <= target.roles.highest.position) {
-      await message.reply({ content: `Cannot ban ${target.displayName} due to role hierarchy.` });
+    if (!target) {
+      await message.reply({ content: 'Usage: `!ban <@member | user_id> [reason]`' });
+      return true;
+    }
+    const blocked = moderationBlock(message, target, 'ban', 'bannable');
+    if (blocked) {
+      await message.reply({ content: blocked });
       return true;
     }
     const reason = args.slice(2).join(' ') || 'Moderator ban';
-    await target.ban({ reason });
+    try {
+      await target.ban({ reason });
+    } catch (err) {
+      await message.reply({ content: `Failed to ban ${target.displayName}: ${err.message}` });
+      return true;
+    }
+    await record('Ban', { target, reason });
     await message.reply({ content: `Banned ${target.user.tag}. Reason: ${reason}` });
     return true;
   }
@@ -548,6 +680,7 @@ export async function handleModerationCommand({ message, client, cmd, args, rest
     }
     if (args[1]?.toLowerCase() === 'off' || args[1] === '0') {
       await message.channel.setRateLimitPerUser(0);
+      await record('Slowmode off', { target: `<#${message.channel.id}>` });
       await message.reply({ content: `Slowmode turned off in #${message.channel.name}.` });
       return true;
     }
@@ -557,6 +690,7 @@ export async function handleModerationCommand({ message, client, cmd, args, rest
       return true;
     }
     await message.channel.setRateLimitPerUser(secs);
+    await record('Slowmode', { target: `<#${message.channel.id}>`, details: `${secs}s` });
     await message.reply({ content: `Slowmode set to **${secs}s** in #${message.channel.name}.` });
     return true;
   }

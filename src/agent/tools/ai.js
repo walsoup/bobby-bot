@@ -11,6 +11,7 @@ import { safeEvaluateMath } from '../../util/math.js';
 // Tool: evaluate_math (Sandboxed Math Sandbox - Available to all members)
 // -------------------------------------------------------------
 registerTool({
+  group: 'ai',
   name: 'evaluate_math',
   description: 'Safely calculate a mathematical expression with a pure arithmetic parser. Supports + - * / % ** ^, parentheses, PI/E, and allowlisted Math.* functions such as Math.sqrt, Math.sin, Math.log and Math.max.',
   destructive: false,
@@ -34,6 +35,7 @@ registerTool({
 // Tool: set_ai_model (On-the-fly Model Switcher)
 // -------------------------------------------------------------
 registerTool({
+  group: 'ai',
   name: 'set_ai_model',
   description: 'Change the AI model used by Bobby for this server (e.g. "deepseek-v4.1-flash-1017", "gpt-4o-mini", "claude-3-5-haiku", "llama-3.3-70b-instruct"). Pass "reset" to revert to default.',
   destructive: false,
@@ -70,6 +72,7 @@ registerTool({
 // Tool: set_persona_mode (Persona Customization)
 // -------------------------------------------------------------
 registerTool({
+  group: 'ai',
   name: 'set_persona_mode',
   description: 'Change Bobby’s personality/persona mode for this server. Options: "vro" (default casual Mei Mei cat), "serious" (professional server executive), "pirate" (witty pirate captain).',
   destructive: false,
@@ -99,6 +102,7 @@ registerTool({
 // Tool: summarize_channel
 // -------------------------------------------------------------
 registerTool({
+  group: 'ai',
   name: 'summarize_channel',
   description: 'Summarize recent messages from a channel or thread using AI.',
   destructive: false,
@@ -146,6 +150,7 @@ registerTool({
 // Tool: translate_message
 // -------------------------------------------------------------
 registerTool({
+  group: 'ai',
   name: 'translate_message',
   description: 'Translate a message or text into a target language using AI.',
   destructive: false,

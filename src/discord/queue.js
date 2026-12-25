@@ -2,6 +2,8 @@
  * Serialized, rate-limit-aware operation queue for Discord REST mutations.
  */
 
+import { AsyncResource } from 'node:async_hooks';
+
 const MIN_OP_DELAY_MS = 350;
 const MAX_429_RETRIES = 3;
 
@@ -20,7 +22,9 @@ class OpQueue {
    */
   enqueue(task, description = 'Discord Op') {
     return new Promise((resolve, reject) => {
-      this.queue.push({ task, description, resolve, reject, retries: 0 });
+      // A queued task is started by whichever op finishes before it. Binding keeps
+      // the caller's guild scope, so it can never run against another server.
+      this.queue.push({ task: AsyncResource.bind(task), description, resolve, reject, retries: 0 });
       this.processNext();
     });
   }

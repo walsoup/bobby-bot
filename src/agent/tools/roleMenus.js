@@ -19,6 +19,7 @@ import { registerTool, identifierSchema } from './registry.js';
 // Tool: add_reaction_role (Self-Assign Roles on Emoji Click)
 // -------------------------------------------------------------
 registerTool({
+  group: 'roleMenus',
   name: 'add_reaction_role',
   description: 'Attach a reaction-role trigger to a specific message. When any member reacts with this emoji, Bobby will automatically grant the role, and remove it when unreacted. Bobby will also automatically add the initial emoji reaction to the message.',
   destructive: false,
@@ -98,6 +99,7 @@ registerTool({
 // Tool: batch_add_reaction_roles (Multi-Role Emoji Reaction Setup)
 // -------------------------------------------------------------
 registerTool({
+  group: 'roleMenus',
   name: 'batch_add_reaction_roles',
   description: 'Attach multiple reaction-role triggers to a specific message at once (e.g. for level or department selection). Bobby will react with all emojis in order and register the triggers.',
   destructive: false,
@@ -180,6 +182,7 @@ registerTool({
 // Tool: remove_reaction_role
 // -------------------------------------------------------------
 registerTool({
+  group: 'roleMenus',
   name: 'remove_reaction_role',
   description: 'Remove reaction-role trigger(s) from a message.',
   destructive: false,
@@ -216,6 +219,7 @@ registerTool({
 // Tool: list_reaction_roles
 // -------------------------------------------------------------
 registerTool({
+  group: 'roleMenus',
   name: 'list_reaction_roles',
   description: 'List all active reaction-role messages and their emoji-to-role mappings in this server.',
   destructive: false,
@@ -254,6 +258,7 @@ registerTool({
 // Tool: create_role_menu (Interactive Dropdown Menu)
 // -------------------------------------------------------------
 registerTool({
+  group: 'roleMenus',
   name: 'create_role_menu',
   description: 'Create and send a modern interactive Discord Select Menu (dropdown) for self-assignable roles in a channel. Members click the dropdown to select their roles with instant ephemeral feedback.',
   destructive: false,
@@ -332,7 +337,7 @@ registerTool({
 
       const selectMenu = new StringSelectMenuBuilder()
         .setCustomId(`bobby_role_select_${Date.now()}`)
-        .setPlaceholder(args.placeholder || 'Sélectionne un rôle...')
+        .setPlaceholder(args.placeholder || 'Pick your roles...')
         .setMinValues(0)
         .setMaxValues(Math.min(args.max_values || 1, menuOptions.length))
         .addOptions(menuOptions);

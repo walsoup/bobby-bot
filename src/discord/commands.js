@@ -37,7 +37,6 @@ export async function handlePrefixCommand(message, client) {
     return false;
   }
 
-  const prefix = content[0];
   const withoutPrefix = content.slice(1).trim();
   if (!withoutPrefix) return false;
 

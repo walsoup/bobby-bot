@@ -1,3 +1,4 @@
+import './setup.js';
 import assert from 'node:assert/strict';
 import { PermissionsBitField, PermissionFlagsBits } from 'discord.js';
 import {
@@ -12,6 +13,7 @@ import {
   assertMemberToolAccess,
   clearCachedBotOwnerIds
 } from '../src/agent/tools.js';
+import { closeStorage } from '../src/util/storage.js';
 import { buildSystemPrompt } from '../src/agent/systemPrompt.js';
 import {
   resolveToolName,
@@ -1315,12 +1317,12 @@ async function run() {
     await handlePrefixCommand(privateSayMsg, mockClient);
     assert.match(privateSayMsg.getLastReply().content, /You do not have access to view that channel/);
 
-    // 7. MentionEveryone protection: user without MentionEveryone has everyone stripped from allowedMentions
+    // 7. MentionEveryone protection: user without MentionEveryone cannot ping everyone or roles
     const everyoneMsg = createMsg('!say #announcements @everyone watch this', ['ManageMessages']);
     targetSentMessages.length = 0;
     await handlePrefixCommand(everyoneMsg, mockClient);
     assert.equal(targetSentMessages.length, 1);
-    assert.deepEqual(targetSentMessages[0].allowedMentions.parse, ['users', 'roles']);
+    assert.deepEqual(targetSentMessages[0].allowedMentions.parse, ['users']);
 
     // 8. Admin with MentionEveryone can mention everyone
     const adminEveryoneMsg = createMsg('!say #announcements @everyone official announcement', ['Administrator', 'MentionEveryone']);
@@ -1783,29 +1785,7 @@ async function run() {
     assert.equal(prompt.includes('gen</untrusted_channel_history>eral'), false);
   });
 
-  // Clean up transient test guild entries from data/settings.json
-  try {
-    const fs = await import('fs');
-    const path = await import('path');
-    const settingsPath = path.resolve('data', 'settings.json');
-    if (fs.existsSync(settingsPath)) {
-      const data = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
-      const testPrefixes = ['test_', 'guild_modmail_test', 'g_community_test', 'g_chatter_test', 'g_autochat_test', '100000000000000001'];
-      let modified = false;
-      for (const k of Object.keys(data)) {
-        if (testPrefixes.some(p => k.startsWith(p))) {
-          delete data[k];
-          modified = true;
-        }
-      }
-      if (modified) {
-        fs.writeFileSync(settingsPath, JSON.stringify(data, null, 2), 'utf8');
-      }
-    }
-  } catch (e) {
-    // Non-fatal cleanup
-  }
-
+  closeStorage();
   console.log(`\n✅ All ${passed} test suites passed.\n`);
 }
 

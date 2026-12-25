@@ -1,6 +1,8 @@
 import { EmbedBuilder } from 'discord.js';
 import {
   getGuildConfig,
+  getGuildModLog,
+  getGuildEscalation,
   getGuildReactionRoles,
   exportGuildConfig,
   importGuildConfig,
@@ -27,6 +29,25 @@ import {
   formatGuildTime
 } from '../client.js';
 import { isOwnerAdminOrManageGuild } from './shared.js';
+
+/** Validate and save AI provider settings. Returns the text to show the caller. */
+export async function applyAIConfig(guildId, update) {
+  if (update.baseURL !== undefined) {
+    const validation = await validateExternalBaseURL(update.baseURL);
+    if (!validation.ok) return `Invalid base URL: ${validation.error}`;
+    update = { ...update, baseURL: validation.url };
+  }
+  setGuildAIConfig(guildId, update);
+  const lines = ['**AI Provider Updated**'];
+  if (update.model) lines.push(`• Model: \`${update.model}\``);
+  if (update.baseURL) lines.push(`• Base URL: \`${update.baseURL}\``);
+  if (update.apiKey) lines.push('• API Key: `Updated`');
+  if (update.reasoningEffort) lines.push(`• Reasoning: \`${update.reasoningEffort}\``);
+  if (!getAIConfig(guildId).hasApiKey) {
+    lines.push('No API key is set for this provider. The default key is never sent to a different provider, so add one with `/apiconfig`.');
+  }
+  return lines.join('\n');
+}
 
 export async function handleConfigCommand({ message, client, cmd, args, rest }) {
   // !config / ?config
@@ -56,6 +77,8 @@ export async function handleConfigCommand({ message, client, cmd, args, rest }) 
         { name: 'Welcome System', value: welcomeStr, inline: false },
         { name: 'Join Auto-Role', value: autoroleStr, inline: false },
         { name: 'Reaction Roles', value: `${rrCount} message(s) active`, inline: true },
+        { name: 'Mod Log', value: getGuildModLog(message.guild.id).channelId ? `<#${getGuildModLog(message.guild.id).channelId}>` : 'Off', inline: true },
+        { name: 'Warning Escalation', value: getGuildEscalation(message.guild.id).enabled ? 'On' : 'Off', inline: true },
         { name: 'Memories Saved', value: `${memCount} fact(s) stored`, inline: true }
       );
 
@@ -214,7 +237,7 @@ export async function handleConfigCommand({ message, client, cmd, args, rest }) 
         .setDescription(
           '**How to configure on the fly (Owner / Admin only):**\n' +
           '• Switch model: `!model <name>`\n' +
-          '• Switch provider: `!apiconfig url <url> [key <key>] [model <model>]`\n' +
+          '• Switch provider: `/apiconfig` (keeps the key private) or `!apiconfig url <url> [model <model>]`\n' +
           '• Revert to default: `!apiconfig reset`'
         );
       await message.reply({ embeds: [embed] });
@@ -243,23 +266,23 @@ export async function handleConfigCommand({ message, client, cmd, args, rest }) 
     }
 
     if (Object.keys(update).length === 0) {
-      await message.reply({ content: 'Usage: `!apiconfig url <baseURL> [key <apiKey>] [model <modelName>]` or `!apiconfig reset`' });
+      await message.reply({ content: 'Usage: `!apiconfig url <baseURL> [key <apiKey>] [model <modelName>]` or `!apiconfig reset`. Use `/apiconfig` to enter a key privately.' });
       return true;
     }
 
-    if (update.baseURL !== undefined) {
-      const urlValidation = await validateExternalBaseURL(update.baseURL);
-      if (!urlValidation.ok) {
-        await message.reply({ content: `Invalid base URL: ${urlValidation.error}` });
+    let respond = (payload) => message.reply(payload);
+    if (update.apiKey !== undefined) {
+      // Do not leave the key readable in the channel.
+      respond = (payload) => message.channel.send(payload);
+      const removed = await message.delete().then(() => true, () => false);
+      if (!removed) {
+        await respond({
+          content: 'I could not delete your message, so that API key is still visible here and I did **not** save it. Delete the message, revoke the key, and use `/apiconfig` instead.'
+        });
         return true;
       }
-      update.baseURL = urlValidation.url;
     }
-
-    setGuildAIConfig(message.guild.id, update);
-    await message.reply({
-      content: `**AI Provider Updated**\n${update.model ? `• Model: \`${update.model}\`\n` : ''}${update.baseURL ? `• Base URL: \`${update.baseURL}\`\n` : ''}${update.apiKey ? `• API Key: \`Updated\`\n` : ''}`
-    });
+    await respond({ content: await applyAIConfig(message.guild.id, update) });
     return true;
   }
 

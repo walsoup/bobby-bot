@@ -43,7 +43,7 @@ export async function handleGeneralCommand({ message, client, cmd, args, rest })
         .setTitle('Bobby — Moderation Commands')
         .setDescription('Moderation commands require appropriate server permissions.')
         .addFields(
-          { name: 'Infractions & History', value: '`!warn <@user> [reason]` — Issue formal warning.\n`!warnings <@user>` — View warning history.\n`!clearwarns <@user>` — Clear user warnings.\n`!history <@user>` — Full infraction & timeout history.' },
+          { name: 'Infractions & History', value: '`!warn <@user> [reason]` — Issue formal warning.\n`!warnings <@user>` — View warning history.\n`!clearwarns <@user>` — Clear user warnings.\n`!history <@user>` — Full infraction & timeout history.\n`!escalation` — Automatic punishments per warning count.\n`!modlog #channel` / `!modlog off` — Log every mod action.' },
           { name: 'Member Discipline', value: '`!timeout <@user> <mins> [reason]` — Mute member.\n`!untimeout <@user>` — Remove timeout.\n`!kick <@user> [reason]` — Kick member.\n`!ban <@user> [reason]` — Ban member.\n`!unban <id> [reason]` — Unban user by ID.\n`!softban <@user>` — Kick + delete 7 days of messages.\n`!nick <@user> <newname|reset>` — Change nickname.' },
           { name: 'Channel Controls', value: '`!say [#ch] <msg>` — Send message through Bobby (also `!send`).\n`!purge <1-100>` — Bulk delete messages.\n`!slowmode <secs|off>` — Set or disable slowmode.\n`!lock` / `!unlock` — Lockdown current channel.\n`!hide` / `!unhide` — Hide channel from @everyone.\n`!nuke` — Clone and clear entire channel.\n`!lockdown` / `!unlockall` — Emergency server-wide lockdown.' }
         );
@@ -84,7 +84,7 @@ export async function handleGeneralCommand({ message, client, cmd, args, rest })
         .addFields(
           { name: 'AI Tools', value: '`!summarize [#ch] [count]` — Channel summary (also `!tldr`).\n`!translate <lang> <text|reply>` — Translation (also `!tr`).\n`!modmail setup #staff` / `!modmail off` — User DM triage forwarding.\n`!reply <user_id> <msg>` — Reply to user DM.\n`!aichannel [#ch|off]` — Dedicated channel where Bobby responds to every message.' },
           { name: 'Chat', value: '`@Bobby <message>` or `!ask <prompt>` — Natural chat and management.' },
-          { name: 'Model & Provider', value: '`!model [model_name]` — Switch model.\n`!apiconfig` — Modify provider & key.\n`!mode <vro|serious|pirate>` — Persona switch.\n`!about` — Bot info.' }
+          { name: 'Model & Provider', value: '`!model [model_name]` — Switch model.\n`/apiconfig` — Modify provider & key privately.\n`!mode <vro|serious|pirate>` — Persona switch.\n`!about` — Bot info.' }
         );
       await message.reply({ embeds: [embed] });
       return true;
@@ -109,9 +109,9 @@ export async function handleGeneralCommand({ message, client, cmd, args, rest })
     const embed = new EmbedBuilder()
       .setColor('#5865F2')
       .setTitle('Bobby')
-      .setDescription('Prefixes: `!` or `?`\nType `!help <category>` (mod, community, server, util, ai)')
+      .setDescription('Slash commands: type `/`. Prefixes: `!` or `?`\nType `!help <category>` (mod, community, server, util, ai)')
       .addFields(
-        { name: 'Moderation (`!help mod`)', value: '`!warn`, `!history`, `!timeout`, `!untimeout`, `!kick`, `!ban`, `!unban`, `!softban`, `!nick`, `!say`, `!purge`, `!slowmode`, `!lock`, `!unlock`, `!hide`, `!nuke`, `!lockdown`' },
+        { name: 'Moderation (`!help mod`)', value: '`!warn`, `!history`, `!timeout`, `!untimeout`, `!kick`, `!ban`, `!unban`, `!softban`, `!nick`, `!modlog`, `!escalation`, `!say`, `!purge`, `!slowmode`, `!lock`, `!unlock`, `!hide`, `!nuke`, `!lockdown`' },
         { name: 'Community (`!help community`)', value: '`!tag`, `!tags`, `!suggest`, `!approve`, `!deny`, `!ticket`, `!close`, `!transcript`, `!gway`, `!reroll`, `!starboard`, `!chatter`' },
         { name: 'Server & Roles (`!help server`)', value: '`!roles`, `!roleinfo`, `!giverole`, `!takerole`, `!emojis`, `!enlarge`, `!addemoji`, `!serverinfo`, `!channelinfo`, `!members`, `!audit`, `!config`, `!timezone`, `!backup`, `!restore`' },
         { name: 'Utility & Fun (`!help util`)', value: '`!trivia`, `!riddle`, `!leaderboard`, `!remind`, `!poll`, `!choose`, `!math`, `!userinfo`, `!avatar`, `!roll`, `!flip`, `!8ball`, `!tole`' },
@@ -297,8 +297,8 @@ export async function handleGeneralCommand({ message, client, cmd, args, rest })
 
   // !roll / ?roll [sides]
   if (cmd === 'roll') {
-    const sides = parseInt(args[1], 10) || 6;
-    const roll = Math.floor(Math.random() * Math.max(sides, 1)) + 1;
+    const sides = Math.max(parseInt(args[1], 10) || 6, 1);
+    const roll = Math.floor(Math.random() * sides) + 1;
     await message.reply({ content: `You rolled a **${roll}** (1-${sides}).` });
     return true;
   }

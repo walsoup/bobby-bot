@@ -2,52 +2,9 @@ import OpenAI from 'openai';
 import { lookup } from 'node:dns/promises';
 import { isIP } from 'node:net';
 import { getGuildConfig } from '../util/storage.js';
+import { isPrivateOrLoopbackHost, normalizeHostname } from '../util/network.js';
 
-function normalizeHostnameForCheck(hostname) {
-  return String(hostname || '')
-    .trim()
-    .toLowerCase()
-    .replace(/^\[/, '')
-    .replace(/\]$/, '')
-    .replace(/\.$/, '');
-}
-
-/**
- * Report whether a hostname or IP literal is loopback/private/link-local.
- */
-export function isPrivateOrLoopbackHost(hostname) {
-  const host = normalizeHostnameForCheck(hostname);
-  if (!host) return true;
-  if (host === 'localhost' || host.endsWith('.localhost')) return true;
-
-  const ipVersion = isIP(host);
-  if (ipVersion === 4) {
-    const parts = host.split('.').map((p) => Number(p));
-    if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return true;
-    const [a, b] = parts;
-    if (a === 0 || a === 10 || a === 127) return true;
-    if (a === 172 && b >= 16 && b <= 31) return true;
-    if (a === 192 && b === 168) return true;
-    if (a === 169 && b === 254) return true;
-    return false;
-  }
-
-  if (ipVersion === 6) {
-    if (host === '::1' || host === '::') return true;
-    const firstHextet = host.split(':')[0];
-    const first = firstHextet ? parseInt(firstHextet, 16) : NaN;
-    if (Number.isFinite(first)) {
-      if ((first & 0xfe00) === 0xfc00) return true; // fc00::/7 unique-local
-      if ((first & 0xffc0) === 0xfe80) return true; // fe80::/10 link-local
-    }
-    // IPv4-mapped loopback spellings such as ::ffff:127.0.0.1
-    const mapped = host.match(/(\d+\.\d+\.\d+\.\d+)$/);
-    if (mapped) return isPrivateOrLoopbackHost(mapped[1]);
-    return false;
-  }
-
-  return false;
-}
+export { isPrivateOrLoopbackHost } from '../util/network.js';
 
 /**
  * Validate an external AI provider base URL before it is saved via !apiconfig.
@@ -69,7 +26,7 @@ export async function validateExternalBaseURL(rawUrl) {
     return { ok: false, error: 'Base URL must not contain credentials.' };
   }
 
-  const hostname = normalizeHostnameForCheck(url.hostname);
+  const hostname = normalizeHostname(url.hostname);
   if (!hostname) return { ok: false, error: 'Base URL must include a hostname.' };
 
   const allowLocal = process.env.ALLOW_LOCAL_AI_URL === '1';
@@ -129,12 +86,16 @@ export function getAIConfig(guildId = null) {
   try {
     const guildCfg = getGuildConfig(guildId);
     if (guildCfg?.ai_config) {
+      const baseURL = (guildCfg.ai_config.baseURL || baseConfig.baseURL).trim();
+      // The .env key belongs to the .env provider; never send it to another one.
+      const fallbackKey = baseURL === baseConfig.baseURL ? baseConfig.apiKey : '';
+      const apiKey = (guildCfg.ai_config.apiKey || fallbackKey).trim();
       return {
-        apiKey: (guildCfg.ai_config.apiKey || baseConfig.apiKey).trim(),
-        baseURL: (guildCfg.ai_config.baseURL || baseConfig.baseURL).trim(),
+        apiKey,
+        baseURL,
         model: (guildCfg.ai_config.model || baseConfig.model).trim(),
         reasoningEffort: (guildCfg.ai_config.reasoningEffort || baseConfig.reasoningEffort).trim().toLowerCase(),
-        hasApiKey: Boolean((guildCfg.ai_config.apiKey || baseConfig.apiKey).trim()),
+        hasApiKey: Boolean(apiKey),
         isCustom: true
       };
     }
@@ -143,8 +104,12 @@ export function getAIConfig(guildId = null) {
   return baseConfig;
 }
 
+const REQUEST_TIMEOUT_MS = 90_000;
+const MAX_CACHED_CLIENTS = 20;
+const clients = new Map();
+
 /**
- * Create an OpenAI SDK instance with the effective config for a guild or global.
+ * Return a (reused) OpenAI SDK instance with the effective config for a guild or global.
  */
 export function getOpenAIClient(overrides = {}, guildId = null) {
   const current = getAIConfig(guildId);
@@ -152,10 +117,17 @@ export function getOpenAIClient(overrides = {}, guildId = null) {
   const baseURL = overrides.baseURL !== undefined ? overrides.baseURL : current.baseURL;
   const apiKey = rawKey && rawKey.trim() !== '' ? rawKey.trim() : 'not-needed';
 
-  const clientOptions = { apiKey };
+  const clientOptions = { apiKey, timeout: REQUEST_TIMEOUT_MS, maxRetries: 2 };
   if (baseURL && baseURL.trim() !== '') {
     clientOptions.baseURL = baseURL.trim();
   }
 
-  return new OpenAI(clientOptions);
+  const cacheKey = `${clientOptions.baseURL || ''}\n${apiKey}`;
+  let client = clients.get(cacheKey);
+  if (!client) {
+    if (clients.size >= MAX_CACHED_CLIENTS) clients.delete(clients.keys().next().value);
+    client = new OpenAI(clientOptions);
+    clients.set(cacheKey, client);
+  }
+  return client;
 }

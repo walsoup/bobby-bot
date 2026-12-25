@@ -3,7 +3,7 @@ import { getGuildModmail, setGuildModmail } from '../../util/storage.js';
 import { isStaffMember } from '../../agent/tools.js';
 import { sanitizeErrorForDiscord } from '../../util/log.js';
 import { summarizeMessages, translateText } from '../../agent/aiServices.js';
-import { isOwnerAdminOrManageGuild } from './shared.js';
+import { isOwnerAdminOrManageGuild, onAiCooldown } from './shared.js';
 
 export async function handleAiCommand({ message, client, cmd, args }) {
   // !summarize / !tldr [#channel] [count]
@@ -28,6 +28,7 @@ export async function handleAiCommand({ message, client, cmd, args }) {
       return true;
     }
 
+    if (await onAiCooldown(message)) return true;
     const waitMsg = await message.reply({ content: `Reading and summarizing last ${count} messages in #${targetChannel.name}...` });
 
     try {
@@ -77,6 +78,7 @@ export async function handleAiCommand({ message, client, cmd, args }) {
       return true;
     }
 
+    if (await onAiCooldown(message)) return true;
     const waitMsg = await message.reply({ content: `Translating to **${targetLang}**...` });
     try {
       const translated = await translateText({
